@@ -22,6 +22,8 @@ final class GameSession {
     private(set) var outcome: BattleOutcome?
     private(set) var outcomeText = ""
     private(set) var damageFlash = 0.0
+    /// Screen-reader controls: true while auto-walking toward the objective.
+    private(set) var autoWalking = false
     var isPaused = false
 
     // MARK: Input from the touch controls
@@ -53,6 +55,9 @@ final class GameSession {
     @ObservationIgnored private var lastHealthWarning = 100
     @ObservationIgnored private var radioWasReady = true
     @ObservationIgnored private var pad = PadState()
+    @ObservationIgnored private var stepRemaining = 0.0
+    @ObservationIgnored private var stepDirection = 1.0
+    @ObservationIgnored private var lastWalkCallout = 0
 
     @ObservationIgnored private let lightHaptic = UIImpactFeedbackGenerator(style: .light)
     @ObservationIgnored private let heavyHaptic = UIImpactFeedbackGenerator(style: .heavy)
@@ -80,6 +85,9 @@ final class GameSession {
         link.add(to: .main, forMode: .common)
         displayLink = link
         lastTimestamp = 0
+        if UIAccessibility.isVoiceOverRunning {
+            announce("Screen reader controls are on. Walk to objective walks toward the farm and stops when enemies spot you. Walk forward takes one three meter step. Face nearest enemy turns you toward the closest enemy, then Fire.")
+        }
     }
 
     func stop() {
@@ -128,9 +136,109 @@ final class GameSession {
         UISounds.play("menu_switch_001", volume: 0.4)
     }
 
+    // MARK: Screen-reader movement (buttons instead of a drag stick)
+
+    var objectivePoint: Vector2? { mission.props.first { $0.kind == .farmhouse }?.position }
+
+    /// Compass direction the player is facing.
+    var facingName: String {
+        let names = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"]
+        let i = Int((battle.playerHeading / (.pi / 4)).rounded())
+        return names[((i % 8) + 8) % 8]
+    }
+
+    func stepForward() {
+        guard outcome == nil, !isPaused else { return }
+        autoWalking = false
+        stepDirection = 1
+        stepRemaining += 3
+    }
+
+    func stepBack() {
+        guard outcome == nil, !isPaused else { return }
+        autoWalking = false
+        stepDirection = -1
+        stepRemaining += 3
+    }
+
+    func toggleAutoWalk() {
+        guard outcome == nil, !isPaused else { return }
+        if autoWalking {
+            cancelWalking(say: "Stopped.")
+            return
+        }
+        guard let farm = objectivePoint else { return }
+        let d = battle.player.position.distance(to: farm)
+        if d <= 24 {
+            announce("You are already at the farm. Scan for enemies.")
+            return
+        }
+        stepRemaining = 0
+        turn(toward: farm)
+        autoWalking = true
+        lastWalkCallout = Int(d / 10)
+        announce("Walking to the farm. \(Int(d.rounded())) meters.", queue: false)
+    }
+
+    func faceNearestEnemy() {
+        guard outcome == nil, !isPaused else { return }
+        guard let c = battle.contacts(within: 500).first else {
+            announce("No enemies left.")
+            return
+        }
+        cancelWalking(say: nil)
+        turn(toward: battle.soldiers[c.soldier].position)
+        let text = "Facing nearest enemy, \(Int(c.distance.rounded())) meters."
+        showToast(text)
+        announce(text, queue: false)
+    }
+
+    func faceObjective() {
+        guard outcome == nil, !isPaused, let farm = objectivePoint else { return }
+        cancelWalking(say: nil)
+        turn(toward: farm)
+        let d = Int(battle.player.position.distance(to: farm).rounded())
+        let text = "Facing the farm, \(d) meters."
+        showToast(text)
+        announce(text, queue: false)
+    }
+
+    private func turn(toward point: Vector2) {
+        pendingTurn += battle.relativeBearing(to: point)
+        UISounds.play("menu_switch_001", volume: 0.4)
+    }
+
+    private func cancelWalking(say text: String?) {
+        let wasWalking = autoWalking || stepRemaining > 0
+        autoWalking = false
+        stepRemaining = 0
+        if wasWalking, let text { announce(text, queue: false) }
+    }
+
+    /// Drives the soldier forward or back for step and auto-walk requests.
+    private func applyScriptedWalk(into input: inout PlayerInput, dt: Double) {
+        if stepRemaining > 0 {
+            input.move = Vector2(0, stepDirection)
+            stepRemaining = max(0, stepRemaining - Battle.playerSpeed * dt)
+        }
+        if autoWalking, let farm = objectivePoint {
+            let d = battle.player.position.distance(to: farm)
+            if d <= 24 {
+                cancelWalking(say: "Near the farm. Scan for enemies.")
+            } else {
+                input.move = Vector2(0, 1)
+                let tens = Int(d / 10)
+                if tens != lastWalkCallout {
+                    lastWalkCallout = tens
+                    announce("\((tens + 1) * 10) meters.", queue: false)
+                }
+            }
+        }
+    }
+
     func scan() {
         let contacts = battle.contacts(within: 90)
-        var parts: [String] = []
+        var parts: [String] = ["Facing \(facingName)."]
         if contacts.isEmpty {
             parts.append("No contacts within 90 meters.")
         } else {
@@ -161,6 +269,7 @@ final class GameSession {
             var move = stick
             if input.move.length > move.length { move = input.move }
             input.move = move
+            applyScriptedWalk(into: &input, dt: dt)
             input.turn += pendingTurn
             input.fire = input.fire || fireHeld || burstRemaining > 0
             input.reload = input.reload || reloadRequested
@@ -207,6 +316,7 @@ final class GameSession {
 
         case let .hit(target, _, _, pos):
             if target == pid {
+                cancelWalking(say: nil)
                 sounds.play("impactSoft_heavy_00\(Int.random(in: 0...4))", on: camera, mode: .nonSpatial, gain: 0)
                 heavyHaptic.impactOccurred()
                 damageFlash = 0.45
@@ -263,11 +373,13 @@ final class GameSession {
             heavyHaptic.impactOccurred(intensity: d < 25 ? 1 : 0.5)
 
         case .blocked:
+            cancelWalking(say: nil)
             UISounds.play("menu_error_001", volume: 0.5)
             showToast("Edge of the battlefield")
             announce("Edge of the battlefield.")
 
         case let .enemyAlerted(_, pos):
+            cancelWalking(say: nil)
             if battle.time - lastAlertAnnouncement > 5 {
                 lastAlertAnnouncement = battle.time
                 let d = Int(battle.player.position.distance(to: pos).rounded())

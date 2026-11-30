@@ -1,6 +1,7 @@
 import EnlistedCore
 import RealityKit
 import SwiftUI
+import UIKit
 
 /// Full-screen mission. Creates the session once (it owns the 3D view).
 struct GameScreen: View {
@@ -33,6 +34,10 @@ struct GameScreen: View {
 private struct MissionView: View {
     @Bindable var session: GameSession
     let onExit: () -> Void
+    @AppStorage("screenReaderControls") private var forceReaderControls = false
+    @State private var voiceOverOn = UIAccessibility.isVoiceOverRunning
+
+    private var screenReaderControls: Bool { voiceOverOn || forceReaderControls }
 
     var body: some View {
         ZStack {
@@ -57,7 +62,11 @@ private struct MissionView: View {
                     .accessibilityHidden(true)
             }
 
-            ControlsLayer(session: session)
+            if screenReaderControls {
+                ScreenReaderControls(session: session)
+            } else {
+                ControlsLayer(session: session)
+            }
             HUDLayer(session: session)
 
             if session.isPaused, session.outcome == nil {
@@ -68,6 +77,9 @@ private struct MissionView: View {
                                onRetry: session.restart, onExit: onExit)
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIAccessibility.voiceOverStatusDidChangeNotification)) { _ in
+            voiceOverOn = UIAccessibility.isVoiceOverRunning
+        }
         .accessibilityAction(.magicTap) { session.scan() }
         .accessibilityAction(.escape) { if session.outcome == nil { session.isPaused = true } }
     }
@@ -77,6 +89,79 @@ private struct BattlefieldView: UIViewRepresentable {
     let arView: ARView
     func makeUIView(context: Context) -> ARView { arView }
     func updateUIView(_ uiView: ARView, context: Context) {}
+}
+
+// MARK: Screen-reader controls
+
+/// Plain buttons for VoiceOver (and Switch Control) users: no direct-touch
+/// area, no drag stick. Walking happens in steps or by auto-walking toward the
+/// objective; turning snaps; "Face nearest enemy" lines up the aim.
+private struct ScreenReaderControls: View {
+    let session: GameSession
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
+
+    var body: some View {
+        VStack {
+            Spacer()
+            LazyVGrid(columns: columns, spacing: 10) {
+                ReaderButton("Scan", hint: "Says where enemies are and which way you are facing.", action: session.scan)
+                ReaderButton("Face nearest enemy", hint: "Turns you toward the closest enemy.", action: session.faceNearestEnemy)
+                ReaderButton("Fire", value: session.aimLocked ? "Target locked" : "No target",
+                             hint: "Fires a short burst at what you are facing.", action: session.fireBurst)
+                ReaderButton("Reload", disabled: session.isReloading, action: session.reload)
+
+                ReaderButton("Walk forward", hint: "One step of three meters.", action: session.stepForward)
+                ReaderButton(session.autoWalking ? "Stop walking" : "Walk to objective",
+                             hint: "Walks toward the farm. Stops when enemies spot you.",
+                             action: session.toggleAutoWalk)
+                ReaderButton("Face objective", hint: "Turns you toward the farm.", action: session.faceObjective)
+                ReaderButton("Radio", value: session.radioCooldown > 0 ? "Recharging, \(session.radioCooldown) seconds" : "Ready",
+                             hint: "Calls a mortar strike on your target.",
+                             disabled: session.radioCooldown > 0, action: session.useRadio)
+
+                ReaderButton("Turn left", hint: "Turns 45 degrees.") { session.snapTurn(degrees: -45) }
+                ReaderButton("Turn right", hint: "Turns 45 degrees.") { session.snapTurn(degrees: 45) }
+                ReaderButton("Step back", hint: "One step of three meters backward.", action: session.stepBack)
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 12)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Controls")
+    }
+}
+
+private struct ReaderButton: View {
+    let title: String
+    var value: String?
+    var hint: String?
+    var disabled = false
+    let action: () -> Void
+
+    init(_ title: String, value: String? = nil, hint: String? = nil, disabled: Bool = false,
+         action: @escaping () -> Void) {
+        self.title = title
+        self.value = value
+        self.hint = hint
+        self.disabled = disabled
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, minHeight: 52)
+                .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(.white.opacity(0.5), lineWidth: 1.5))
+                .foregroundStyle(disabled ? .white.opacity(0.4) : .white)
+        }
+        .disabled(disabled)
+        .accessibilityLabel(title)
+        .accessibilityValue(value ?? "")
+        .accessibilityHint(hint ?? "")
+    }
 }
 
 // MARK: Controls
@@ -309,6 +394,7 @@ private struct HUDLayer: View {
 private struct PauseOverlay: View {
     let session: GameSession
     let onExit: () -> Void
+    @AppStorage("screenReaderControls") private var forceReaderControls = false
 
     var body: some View {
         ZStack {
@@ -320,6 +406,9 @@ private struct PauseOverlay: View {
                 OverlayButton(title: "Resume") { session.isPaused = false }
                 OverlayButton(title: "Restart mission") { session.restart() }
                 OverlayButton(title: "Quit to main menu", action: onExit)
+                Toggle("Screen reader controls", isOn: $forceReaderControls)
+                    .frame(width: 280)
+                    .accessibilityHint("Buttons for walking, turning and aiming. Always on while VoiceOver is running.")
                 Text("Controls: left side walks, right side turns. Fire, Reload, Radio and Scan are on the right. With VoiceOver, two-finger double tap scans and the scrub gesture pauses. Game controllers work too.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
