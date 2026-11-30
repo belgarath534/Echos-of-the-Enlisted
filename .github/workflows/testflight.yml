@@ -13,7 +13,6 @@
 #   CERTS_REPO_TOKEN   fine-grained token, Contents read/write on ios-certificates
 #   ASC_ISSUER_ID      App Store Connect -> Users and Access -> Integrations
 # Optional: ASC_KEY_ID + ASC_KEY_P8 if the .p8 is not in ios-certificates.
-# Repository variable: BUNDLE_ID, the Echoes app's bundle ID.
 name: TestFlight (GitHub)
 
 on:
@@ -34,7 +33,6 @@ jobs:
       ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
       MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
       CERTS_REPO_TOKEN: ${{ secrets.CERTS_REPO_TOKEN }}
-      BUNDLE_ID: ${{ vars.BUNDLE_ID }}
     steps:
       - uses: actions/checkout@v4
 

@@ -2,9 +2,9 @@ require "base64"
 
 default_platform(:ios)
 
-# Set the BUNDLE_ID repository variable to the ID of the Echoes app in App
-# Store Connect. The fallback matches App/project.yml.
-BUNDLE_ID = ENV["BUNDLE_ID"].to_s.strip.empty? ? "com.echoes.enlisted" : ENV["BUNDLE_ID"].strip
+# The Echoes app's bundle ID. Must match App/project.yml and the app created
+# in App Store Connect.
+BUNDLE_ID = "com.echoes.enlisted"
 PROJECT = File.expand_path("../App/Echoes.xcodeproj", __dir__)
 TARGET = "Echoes"
 # Same private repo as the other games: it holds the shared certificate and
