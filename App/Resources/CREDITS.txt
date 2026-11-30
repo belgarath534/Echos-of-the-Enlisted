@@ -1,0 +1,38 @@
+CREDITS / LICENSES
+==================
+CC0 = public domain, no credit required (but nice to give).
+CC BY = free to use, MUST credit the author in the game.
+
+MUSIC - all CC BY 4.0 (credit required)
+  Each track: "<Title>" Kevin MacLeod (incompetech.com)
+  Licensed under Creative Commons: By Attribution 4.0 License
+  http://creativecommons.org/licenses/by/4.0/
+  Tracks: Echoes of Time, Heroic Age, Dark Times, Lightless Dawn,
+  Industrial Cinematic, Crusade - Heavy Industry, Five Armies,
+  Volatile Reaction, Prelude and Action, Despair and Triumph, Sad Trio
+
+SOUND EFFECTS - CC BY (credit required)
+  rifle_mosin_nagant.wav, rifle_semi_auto.wav
+    (c) 2009 Vincent Sevedge, CC BY 3.0
+    https://opengameart.org/content/gunshot-sounds
+  rifle_shot.wav, pistol_shot.wav, machine_gun_burst.wav,
+  explosion_big.wav, explosion_small.wav
+    Sounds (c) by Michel Baradari apollo-music.de, CC BY 3.0
+    https://opengameart.org/content/chaingun-pistol-rifle-shotgun-shots
+    https://opengameart.org/content/2-high-quality-explosions
+  rain_and_thunder_loop.wav
+    DoKashiteru, CC BY 3.0
+    https://opengameart.org/content/rain-and-thunder-loop
+  light_machine_gun.mp3
+    KuraiWolf, CC BY 4.0
+    https://opengameart.org/content/light-machine-gun
+
+SOUND EFFECTS - CC0 (no credit required)
+  old_rifle_black_powder.wav - kurt - opengameart.org/content/gunshots
+  gunshot_simple.mp3 - hingydunyas - opengameart.org/content/gunshot-sound-effect
+  reload_rifle.wav, reload_bolt.wav - SpringySpringo - opengameart.org/content/gun-reload-sounds
+  war_drums_loop.wav - William Hector - opengameart.org/content/horde-war-drums-loop
+  radio_static_3/7/11.wav (trimmed to 6s) - bretbernhoft - opengameart.org/content/frequency-static-sound-effects
+  radio_static_scatter.mp3 - xhunterko - opengameart.org/content/static
+  04_Footsteps_and_Impacts, 05_Menu_Sounds - Kenney (www.kenney.nl),
+    "Impact Sounds" and "Interface Sounds" packs

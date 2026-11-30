@@ -1,0 +1,30 @@
+name: iOS build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    # Free and unlimited for public repositories.
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test game logic (EnlistedCore)
+        run: swift test
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          cd App && xcodegen generate
+
+      - name: Build app (unsigned, simulator)
+        run: |
+          cd App
+          xcodebuild build \
+            -project Echoes.xcodeproj \
+            -scheme Echoes \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO
