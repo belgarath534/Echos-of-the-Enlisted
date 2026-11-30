@@ -1,0 +1,94 @@
+require "base64"
+
+default_platform(:ios)
+
+# Set the BUNDLE_ID repository variable to the ID of the Echoes app in App
+# Store Connect. The fallback matches App/project.yml.
+BUNDLE_ID = ENV["BUNDLE_ID"].to_s.strip.empty? ? "com.echoes.enlisted" : ENV["BUNDLE_ID"].strip
+PROJECT = File.expand_path("../App/Echoes.xcodeproj", __dir__)
+TARGET = "Echoes"
+# Same private repo as the other games: it holds the shared certificate and
+# the Apple API key, encrypted with MATCH_PASSWORD.
+CERTS_REPO = "https://github.com/belgarath534/ios-certificates.git"
+
+def api_key!
+  app_store_connect_api_key(
+    key_id: ENV.fetch("GOOD_KEY_ID"),
+    issuer_id: ENV.fetch("ASC_ISSUER_ID"),
+    key_filepath: ENV.fetch("ASC_KEY_PATH"),
+    duration: 1200,
+    in_house: false
+  )
+end
+
+# Registers the App ID on Apple's developer site if it isn't there yet, so
+# match can make its profile.
+def ensure_bundle_id(id, name)
+  return if Spaceship::ConnectAPI::BundleId.find(id)
+  Spaceship::ConnectAPI::BundleId.create(name: name, platform: "IOS", identifier: id)
+  UI.success("Registered #{id}")
+rescue StandardError => e
+  UI.important("Couldn't check or register #{id}: #{e.message}")
+end
+
+def next_build_number(api_key)
+  latest = latest_testflight_build_number(
+    api_key: api_key, app_identifier: BUNDLE_ID, initial_build_number: 0
+  ).to_i
+  (latest + 1).tap { |n| UI.message("Build number #{n}") }
+rescue StandardError => e
+  UI.important("No build number from TestFlight (#{e.message.lines.first&.strip}); starting at 1")
+  1
+end
+
+platform :ios do
+  desc "Echoes of the Enlisted to TestFlight"
+  lane :beta do
+    setup_ci
+    api_key = api_key!
+    ensure_bundle_id(BUNDLE_ID, "Echoes of the Enlisted")
+
+    match(
+      type: "appstore",
+      app_identifier: [BUNDLE_ID],
+      git_url: CERTS_REPO,
+      git_basic_authorization: Base64.strict_encode64("x-access-token:#{ENV.fetch('CLEAN_CERTS_TOKEN')}"),
+      api_key: api_key,
+      readonly: false
+    )
+    team_id = ENV.fetch("sigh_#{BUNDLE_ID}_appstore_team-id")
+    profile = ENV.fetch("sigh_#{BUNDLE_ID}_appstore_profile-name")
+
+    update_code_signing_settings(
+      path: PROJECT,
+      targets: [TARGET],
+      use_automatic_signing: false,
+      team_id: team_id,
+      code_sign_identity: "Apple Distribution",
+      profile_name: profile,
+      bundle_identifier: BUNDLE_ID
+    )
+
+    build_number = next_build_number(api_key)
+    build_app(
+      project: PROJECT,
+      scheme: TARGET,
+      configuration: "Release",
+      destination: "generic/platform=iOS",
+      export_method: "app-store",
+      output_directory: "build/ios",
+      xcargs: "CURRENT_PROJECT_VERSION=#{build_number}",
+      export_options: { provisioningProfiles: { BUNDLE_ID => profile } }
+    )
+
+    upload_to_testflight(
+      api_key: api_key,
+      changelog: "Act I: The Approach, first playable. Play with headphones.",
+      uses_non_exempt_encryption: false,
+      distribute_external: false,
+      skip_waiting_for_build_processing: false,
+      wait_processing_timeout_duration: 1800
+    )
+    UI.success("🚀 Echoes build #{build_number} is on TestFlight")
+  end
+end
