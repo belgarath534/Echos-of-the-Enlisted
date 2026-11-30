@@ -35,6 +35,10 @@ public struct Soldier: Identifiable, Sendable {
     var recentIncomingShots: [Double] = []
     /// Earliest time this soldier may speak again.
     var nextVoiceLineTime: Double = 0
+    /// Enemy AI: has this soldier noticed the player yet?
+    public internal(set) var isAware = false
+    /// Enemy AI: earliest time this soldier may shoot again.
+    var nextAIShotTime: Double = 0
 
     public init(
         id: SoldierID, name: String, team: Int, weapon: Weapon, position: Vector2,

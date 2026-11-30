@@ -1,3 +1,4 @@
+import EnlistedCore
 import SwiftUI
 import UIKit
 
@@ -42,23 +43,45 @@ struct MainMenuView: View {
 }
 
 struct ActOneBriefingView: View {
+    @Environment(MusicPlayer.self) private var music
+    @State private var playing = false
+    private let mission = Mission.actOneArtie
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Act I: The Approach")
+                Text(mission.title)
                     .font(.largeTitle.bold())
                     .accessibilityAddTraits(.isHeader)
-                Text("Oakhaven Outskirts. Foggy farmland and supply roads.")
+                Text(mission.location)
                     .font(.headline)
-                Text("Private First Class Arthur \"Artie\" Miller, radio operator, U.S. 29th Infantry Division.")
-                Text("Orders: secure the outer perimeter before the storm hits.")
-                Text("The mission itself is being built next.")
+                Text("\(mission.character.fullTitle), \(mission.character.role), \(mission.character.faction.armyName).")
+                Text(mission.briefing)
+
+                Button {
+                    UISounds.play("menu_confirmation_001")
+                    playing = true
+                } label: {
+                    Text("Begin mission")
+                        .font(.title2.weight(.semibold))
+                        .padding(.vertical, 12)
+                        .padding(.horizontal, 24)
+                        .background(.white.opacity(0.15), in: RoundedRectangle(cornerRadius: 10))
+                }
+                .padding(.top, 8)
+
+                Text("Headphones recommended: every sound comes from where it happens.")
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
             }
             .padding(32)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(Color.black)
+        .fullScreenCover(isPresented: $playing) {
+            GameScreen(mission: mission) { playing = false }
+                .environment(music)
+        }
     }
 }
 

@@ -1,0 +1,560 @@
+import EnlistedCore
+import GameController
+import Observation
+import RealityKit
+import UIKit
+
+/// Runs one mission: owns the simulation, the 3D scene and the audio, reads
+/// touch and game-controller input, and publishes HUD state for SwiftUI.
+@MainActor @Observable
+final class GameSession {
+    // MARK: HUD state
+
+    private(set) var health = 100
+    private(set) var rounds = 0
+    private(set) var reserve = 0
+    private(set) var isReloading = false
+    private(set) var enemiesRemaining = 0
+    private(set) var objective = ""
+    private(set) var toast: String?
+    private(set) var radioCooldown = 0
+    private(set) var aimLocked = false
+    private(set) var outcome: BattleOutcome?
+    private(set) var outcomeText = ""
+    private(set) var damageFlash = 0.0
+    var isPaused = false
+
+    // MARK: Input from the touch controls
+
+    @ObservationIgnored var stick: Vector2 = .zero
+    @ObservationIgnored var pendingTurn: Double = 0
+    @ObservationIgnored var fireHeld = false
+
+    @ObservationIgnored let arView: ARView
+    @ObservationIgnored let mission: Mission
+
+    @ObservationIgnored private var battle: Battle
+    @ObservationIgnored private let sounds = SoundBank()
+    @ObservationIgnored private let world = AnchorEntity(world: .zero)
+    @ObservationIgnored private let camera = PerspectiveCamera()
+    @ObservationIgnored private var enemyEntities: [SoldierID: Entity] = [:]
+    @ObservationIgnored private var beacon = Entity()
+    @ObservationIgnored private var ambience: AudioPlaybackController?
+
+    @ObservationIgnored private var displayLink: CADisplayLink?
+    @ObservationIgnored private var lastTimestamp: CFTimeInterval = 0
+    @ObservationIgnored private var burstRemaining = 0.0
+    @ObservationIgnored private var reloadRequested = false
+    @ObservationIgnored private var gadgetRequested = false
+    @ObservationIgnored private var footstepDistance = 0.0
+    @ObservationIgnored private var lastPlayerPosition: Vector2 = .zero
+    @ObservationIgnored private var lastAlertAnnouncement = -10.0
+    @ObservationIgnored private var toastExpiry = 0.0
+    @ObservationIgnored private var lastHealthWarning = 100
+    @ObservationIgnored private var radioWasReady = true
+    @ObservationIgnored private var pad = PadState()
+
+    @ObservationIgnored private let lightHaptic = UIImpactFeedbackGenerator(style: .light)
+    @ObservationIgnored private let heavyHaptic = UIImpactFeedbackGenerator(style: .heavy)
+    @ObservationIgnored private let selectionHaptic = UISelectionFeedbackGenerator()
+
+    init(mission: Mission) {
+        self.mission = mission
+        self.battle = Battle(mission: mission, seed: UInt64.random(in: 1...UInt64.max))
+        arView = ARView(frame: .zero, cameraMode: .nonAR, automaticallyConfigureSession: false)
+        arView.environment.background = .color(UIColor(red: 0.60, green: 0.62, blue: 0.63, alpha: 1))
+        arView.renderOptions.insert(.disableMotionBlur)
+        arView.scene.addAnchor(world)
+        buildWorld()
+        resetMissionState()
+    }
+
+    // MARK: Lifecycle
+
+    func start() {
+        guard displayLink == nil else { return }
+        let proxy = DisplayLinkProxy { [weak self] link in
+            MainActor.assumeIsolated { self?.tick(link) }
+        }
+        let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick(_:)))
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+        lastTimestamp = 0
+    }
+
+    func stop() {
+        displayLink?.invalidate()
+        displayLink = nil
+        arView.scene.anchors.forEach { anchor in anchor.children.forEach { $0.stopAllAudio() } }
+        camera.stopAllAudio()
+        beacon.stopAllAudio()
+    }
+
+    func restart() {
+        enemyEntities.values.forEach { $0.removeFromParent() }
+        enemyEntities.removeAll()
+        beacon.stopAllAudio()
+        ambience?.stop()
+        ambience = nil
+        battle = Battle(mission: mission, seed: UInt64.random(in: 1...UInt64.max))
+        resetMissionState()
+    }
+
+    private func resetMissionState() {
+        outcome = nil
+        outcomeText = ""
+        isPaused = false
+        damageFlash = 0
+        lastHealthWarning = 100
+        radioWasReady = true
+        lastPlayerPosition = battle.player.position
+        for s in battle.soldiers where s.team == Battle.enemyTeam {
+            let e = makeSoldierEntity()
+            world.addChild(e)
+            enemyEntities[s.id] = e
+        }
+        sounds.play("war_drums_loop", on: beacon, gain: -14, loop: true)
+        syncScene()
+        refreshHUD()
+    }
+
+    // MARK: Player actions (touch, VoiceOver, controller)
+
+    func fireBurst() { burstRemaining = 0.6 }
+    func reload() { reloadRequested = true }
+    func useRadio() { gadgetRequested = true }
+    func snapTurn(degrees: Double) {
+        pendingTurn += degrees * .pi / 180
+        UISounds.play("menu_switch_001", volume: 0.4)
+    }
+
+    func scan() {
+        let contacts = battle.contacts(within: 90)
+        var parts: [String] = []
+        if contacts.isEmpty {
+            parts.append("No contacts within 90 meters.")
+        } else {
+            parts.append(contacts.count == 1 ? "1 contact." : "\(contacts.count) contacts.")
+            parts.append(contentsOf: contacts.prefix(3).map { $0.callout + "." })
+        }
+        if let farm = mission.props.first(where: { $0.kind == .farmhouse }), outcome == nil {
+            let d = Int(battle.player.position.distance(to: farm.position).rounded())
+            if d > 15 { parts.append("The farm is at \(battle.clock(for: farm.position)) o'clock, \(d) meters.") }
+        }
+        parts.append("Health \(health).")
+        let text = parts.joined(separator: " ")
+        showToast(text, duration: 4)
+        announce(text, queue: false)
+    }
+
+    // MARK: Frame loop
+
+    private func tick(_ link: CADisplayLink) {
+        let now = link.timestamp
+        let dt = lastTimestamp == 0 ? 1.0 / 60 : min(0.05, now - lastTimestamp)
+        lastTimestamp = now
+
+        var input = PlayerInput()
+        readController(into: &input, dt: dt)
+
+        if !isPaused, outcome == nil {
+            var move = stick
+            if input.move.length > move.length { move = input.move }
+            input.move = move
+            input.turn += pendingTurn
+            input.fire = input.fire || fireHeld || burstRemaining > 0
+            input.reload = input.reload || reloadRequested
+            input.useGadget = input.useGadget || gadgetRequested
+            burstRemaining = max(0, burstRemaining - dt)
+
+            let events = battle.step(dt: dt, input: input)
+            events.forEach(handle)
+            footsteps()
+        }
+        pendingTurn = 0
+        reloadRequested = false
+        gadgetRequested = false
+
+        if damageFlash > 0 { damageFlash = max(0, damageFlash - dt * 1.5) }
+        if toast != nil, battle.time > toastExpiry || (isPaused && battle.time > toastExpiry) { toast = nil }
+        syncScene()
+        refreshHUD()
+    }
+
+    private func footsteps() {
+        let p = battle.player.position
+        footstepDistance += p.distance(to: lastPlayerPosition)
+        lastPlayerPosition = p
+        if footstepDistance >= 1.5 {
+            footstepDistance = 0
+            sounds.play("footstep_grass_00\(Int.random(in: 0...4))", on: camera, mode: .nonSpatial, gain: -10)
+        }
+    }
+
+    // MARK: Events -> sound, visuals, haptics, VoiceOver
+
+    private func handle(_ event: GameEvent) {
+        let pid = battle.playerID
+        switch event {
+        case let .shotFired(shooter, _, _):
+            if shooter == pid {
+                sounds.play("smg_shot", on: camera, mode: .nonSpatial, gain: -6)
+                lightHaptic.impactOccurred(intensity: 0.5)
+            } else if let e = enemyEntities[shooter] {
+                sounds.play("rifle_shot", on: e, gain: 0)
+                muzzleFlash(on: e)
+            }
+
+        case let .hit(target, _, _, pos):
+            if target == pid {
+                sounds.play("impactSoft_heavy_00\(Int.random(in: 0...4))", on: camera, mode: .nonSpatial, gain: 0)
+                heavyHaptic.impactOccurred()
+                damageFlash = 0.45
+            } else {
+                playOneShot("impactSoft_heavy_00\(Int.random(in: 0...4))", at: pos, gain: -2)
+                if let e = enemyEntities[target] { flashHit(e) }
+            }
+
+        case let .missed(target, by, pos):
+            if target == pid, let shooter = battle.soldiers.first(where: { $0.id == by }) {
+                // A whiz just off to the side, toward the shooter, so you hear where it came from.
+                let toward = (shooter.position - pos).normalized
+                playOneShot("bullet_whiz", at: pos + toward * 2, gain: -4, height: 1.7)
+            }
+
+        case let .killed(id, _):
+            if let e = enemyEntities[id] {
+                e.stopAllAudio()
+                knockDown(e)
+                UISounds.play("menu_confirmation_001", volume: 0.6)
+            }
+
+        case let .reloadStarted(id, _):
+            if id == pid {
+                sounds.play("reload_rifle", on: camera, mode: .nonSpatial, gain: -4)
+                showToast("Reloading")
+            } else if let e = enemyEntities[id] {
+                sounds.play("reload_bolt", on: e, gain: -4)
+            }
+
+        case let .outOfAmmo(id) where id == pid:
+            UISounds.play("menu_error_001")
+            showToast("Out of ammo")
+            announce("Out of ammo.")
+
+        case let .voiceLine(id, line, _) where id == pid:
+            sounds.play(line.key.replacingOccurrences(of: ".", with: "_"), on: camera, mode: .nonSpatial, gain: 2)
+            showToast("\u{201C}\(line.english)\u{201D}", duration: 3.5)
+
+        case let .mortarIncoming(target, seconds):
+            sounds.play("radio_call", on: camera, mode: .nonSpatial, gain: -4)
+            showToast("Mortar on the way")
+            announce("Mortar on the way.")
+            let whistleStart = max(0, seconds - 2.6)
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(whistleStart))
+                self?.playOneShot("mortar_whistle", at: target, gain: 2, height: 8)
+            }
+
+        case let .explosion(pos, radius):
+            playOneShot("explosion_big", at: pos, gain: 6, lifetime: 4)
+            explosionFlash(at: pos, radius: Float(radius))
+            let d = battle.player.position.distance(to: pos)
+            heavyHaptic.impactOccurred(intensity: d < 25 ? 1 : 0.5)
+
+        case .blocked:
+            UISounds.play("menu_error_001", volume: 0.5)
+            showToast("Edge of the battlefield")
+            announce("Edge of the battlefield.")
+
+        case let .enemyAlerted(_, pos):
+            if battle.time - lastAlertAnnouncement > 5 {
+                lastAlertAnnouncement = battle.time
+                let d = Int(battle.player.position.distance(to: pos).rounded())
+                let text = "Contact! \(battle.clock(for: pos)) o'clock, \(d) meters."
+                showToast(text)
+                announce(text)
+            }
+
+        case let .objectiveUpdated(text):
+            objective = text
+            announce(text)
+
+        case let .missionComplete(text):
+            finish(.victory, text: text)
+
+        case let .missionFailed(text):
+            finish(.defeat, text: text)
+
+        default:
+            break
+        }
+    }
+
+    private func finish(_ result: BattleOutcome, text: String) {
+        outcome = result
+        outcomeText = text
+        fireHeld = false
+        beacon.stopAllAudio()
+        if result == .victory {
+            ambience = sounds.play("rain_and_thunder_loop", on: camera, mode: .ambient, gain: -6, loop: true)
+            UISounds.play("menu_confirmation_002")
+            announce("Mission complete. " + text, queue: false)
+        } else {
+            UISounds.play("menu_error_001")
+            announce("Mission failed. " + text, queue: false)
+        }
+    }
+
+    // MARK: HUD
+
+    private func refreshHUD() {
+        let p = battle.player
+        set(\.health, Int(p.health.rounded(.up)))
+        set(\.rounds, p.roundsInMagazine)
+        set(\.reserve, p.reserveRounds)
+        set(\.isReloading, p.isReloading)
+        set(\.enemiesRemaining, battle.enemiesRemaining)
+        set(\.radioCooldown, Int(p.gadgetCooldown.rounded(.up)))
+
+        let locked = battle.aimTarget != nil && outcome == nil
+        if locked != aimLocked {
+            aimLocked = locked
+            if locked {
+                UISounds.play("menu_tick_001", volume: 0.9)
+                selectionHaptic.selectionChanged()
+            }
+        }
+
+        let radioReady = p.gadgetCooldown <= 0
+        if radioReady, !radioWasReady, outcome == nil { announce("Radio ready.") }
+        radioWasReady = radioReady
+
+        for threshold in [50, 25] where health <= threshold && lastHealthWarning > threshold && health > 0 {
+            lastHealthWarning = threshold
+            announce("Health \(health).", queue: false)
+        }
+    }
+
+    private func set<T: Equatable>(_ keyPath: ReferenceWritableKeyPath<GameSession, T>, _ value: T) {
+        if self[keyPath: keyPath] != value { self[keyPath: keyPath] = value }
+    }
+
+    private func showToast(_ text: String, duration: Double = 2.5) {
+        toast = text
+        toastExpiry = battle.time + duration
+    }
+
+    /// Speaks through VoiceOver when it is running. Queued so callouts don't
+    /// cut each other off, unless `queue` is false for urgent ones.
+    private func announce(_ text: String, queue: Bool = true) {
+        guard UIAccessibility.isVoiceOverRunning else { return }
+        let message = NSAttributedString(string: text, attributes: [.accessibilitySpeechQueueAnnouncement: queue])
+        UIAccessibility.post(notification: .announcement, argument: message)
+    }
+
+    // MARK: Game controller
+
+    private struct PadState {
+        var reload = false, radio = false, scan = false, pause = false, turnLeft = false, turnRight = false
+    }
+
+    private func readController(into input: inout PlayerInput, dt: Double) {
+        guard let pad = GCController.current?.extendedGamepad else { return }
+        let lx = Double(pad.leftThumbstick.xAxis.value), ly = Double(pad.leftThumbstick.yAxis.value)
+        if abs(lx) > 0.15 || abs(ly) > 0.15 { input.move = Vector2(lx, ly) }
+        let rx = Double(pad.rightThumbstick.xAxis.value)
+        if abs(rx) > 0.15 { input.turn += rx * 2.6 * dt }
+        input.fire = pad.rightTrigger.isPressed
+
+        func pressed(_ now: Bool, _ was: inout Bool) -> Bool {
+            defer { was = now }
+            return now && !was
+        }
+        if pressed(pad.buttonX.isPressed, &self.pad.reload) { input.reload = true }
+        if pressed(pad.buttonY.isPressed, &self.pad.radio) { input.useGadget = true }
+        if pressed(pad.buttonB.isPressed, &self.pad.scan) { scan() }
+        if pressed(pad.leftShoulder.isPressed, &self.pad.turnLeft) { snapTurn(degrees: -45) }
+        if pressed(pad.rightShoulder.isPressed, &self.pad.turnRight) { snapTurn(degrees: 45) }
+        if pressed(pad.buttonMenu.isPressed, &self.pad.pause), outcome == nil { isPaused.toggle() }
+    }
+
+    // MARK: 3D scene
+
+    private func rk(_ v: Vector2, y: Float = 0) -> SIMD3<Float> { [Float(v.x), y, Float(-v.y)] }
+
+    /// Yaw that turns an entity to face `heading` (clockwise from north).
+    private func yaw(_ heading: Double) -> simd_quatf { simd_quatf(angle: Float(-heading), axis: [0, 1, 0]) }
+
+    private func syncScene() {
+        let p = battle.player
+        camera.position = rk(p.position, y: 1.6)
+        camera.orientation = yaw(battle.playerHeading)
+        for s in battle.soldiers where s.team == Battle.enemyTeam && s.isActive {
+            guard let e = enemyEntities[s.id] else { continue }
+            e.position = rk(s.position)
+            let d = p.position - s.position
+            e.orientation = yaw(atan2(d.x, d.y))
+        }
+    }
+
+    private func buildWorld() {
+        camera.camera.fieldOfViewInDegrees = 70
+        world.addChild(camera)
+        arView.audioListener = camera
+
+        // Thompson, held low and to the right.
+        let gun = ModelEntity(mesh: .generateBox(size: [0.07, 0.09, 0.6], cornerRadius: 0.01),
+                              materials: [SimpleMaterial(color: UIColor(white: 0.15, alpha: 1), roughness: 0.6, isMetallic: true)])
+        gun.position = [0.22, -0.24, -0.55]
+        let stock = ModelEntity(mesh: .generateBox(size: [0.06, 0.12, 0.25], cornerRadius: 0.01),
+                                materials: [SimpleMaterial(color: UIColor(red: 0.35, green: 0.2, blue: 0.1, alpha: 1), roughness: 0.8, isMetallic: false)])
+        stock.position = [0, -0.03, 0.38]
+        gun.addChild(stock)
+        camera.addChild(gun)
+
+        let sun = DirectionalLight()
+        sun.light.intensity = 2200
+        sun.light.color = UIColor(white: 0.9, alpha: 1)
+        sun.look(at: .zero, from: [30, 60, 40], relativeTo: nil)
+        world.addChild(sun)
+
+        let size = Float(mission.halfExtent * 2 + 60)
+        let ground = ModelEntity(mesh: .generatePlane(width: size, depth: size),
+                                 materials: [mat(0.29, 0.32, 0.21)])
+        world.addChild(ground)
+
+        for prop in mission.props { world.addChild(makeProp(prop)) }
+
+        if let farm = mission.props.first(where: { $0.kind == .farmhouse }) {
+            beacon.position = rk(farm.position, y: 2)
+        }
+        world.addChild(beacon)
+    }
+
+    private func mat(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> SimpleMaterial {
+        SimpleMaterial(color: UIColor(red: r, green: g, blue: b, alpha: 1), roughness: 1, isMetallic: false)
+    }
+
+    private func box(_ w: Float, _ h: Float, _ d: Float, _ m: SimpleMaterial, y: Float) -> ModelEntity {
+        let e = ModelEntity(mesh: .generateBox(size: [w, h, d]), materials: [m])
+        e.position.y = y
+        return e
+    }
+
+    private func makeProp(_ prop: Prop) -> Entity {
+        let root = Entity()
+        root.position = rk(prop.position)
+        root.orientation = yaw(prop.rotation)
+        let w = Float(prop.size.x), d = Float(prop.size.y)
+        switch prop.kind {
+        case .road:
+            root.addChild(box(w, 0.02, d, mat(0.36, 0.30, 0.22), y: 0.01))
+        case .farmhouse:
+            root.addChild(box(w, 5, d, mat(0.78, 0.75, 0.68), y: 2.5))
+            root.addChild(box(w + 0.8, 1.4, d + 0.8, mat(0.30, 0.20, 0.17), y: 5.7))
+            root.addChild(box(1.2, 2.2, 0.1, mat(0.25, 0.17, 0.1), y: 1.1))
+        case .barn:
+            root.addChild(box(w, 6.5, d, mat(0.45, 0.16, 0.12), y: 3.25))
+            root.addChild(box(w + 0.6, 1.2, d + 0.6, mat(0.22, 0.22, 0.22), y: 7.1))
+        case .haystack:
+            let hay = ModelEntity(mesh: .generateSphere(radius: w / 2), materials: [mat(0.72, 0.60, 0.30)])
+            hay.scale = [1, 0.8, 1]
+            hay.position.y = w * 0.35
+            root.addChild(hay)
+        case .fence:
+            root.addChild(box(w, 0.12, 0.12, mat(0.40, 0.30, 0.20), y: 0.9))
+            root.addChild(box(w, 0.12, 0.12, mat(0.40, 0.30, 0.20), y: 0.45))
+            var x = -w / 2
+            while x <= w / 2 {
+                let post = box(0.15, 1.2, 0.15, mat(0.33, 0.24, 0.16), y: 0.6)
+                post.position.x = x
+                root.addChild(post)
+                x += 3
+            }
+        case .tree:
+            root.addChild(box(0.45, 3.2, 0.45, mat(0.28, 0.20, 0.13), y: 1.6))
+            let canopy = ModelEntity(mesh: .generateSphere(radius: w / 2), materials: [mat(0.17, 0.25, 0.14)])
+            canopy.position.y = 3.2 + w * 0.3
+            root.addChild(canopy)
+        case .cart:
+            root.addChild(box(w, 0.9, d, mat(0.42, 0.31, 0.19), y: 0.8))
+        }
+        return root
+    }
+
+    private func makeSoldierEntity() -> Entity {
+        let root = Entity()
+        let uniform = mat(0.36, 0.38, 0.34)
+        let body = box(0.5, 0.7, 0.3, uniform, y: 1.15)
+        let legs = box(0.42, 0.8, 0.26, mat(0.30, 0.31, 0.28), y: 0.4)
+        let head = ModelEntity(mesh: .generateSphere(radius: 0.13), materials: [mat(0.80, 0.65, 0.55)])
+        head.position.y = 1.65
+        let helmet = ModelEntity(mesh: .generateSphere(radius: 0.16), materials: [mat(0.25, 0.27, 0.24)])
+        helmet.position.y = 1.72
+        helmet.scale = [1, 0.6, 1]
+        let rifle = box(0.06, 0.06, 0.9, mat(0.30, 0.20, 0.12), y: 1.2)
+        rifle.position.x = 0.22
+        rifle.position.z = -0.3
+        body.name = "body"
+        for part in [body, legs, head, helmet, rifle] { root.addChild(part) }
+        return root
+    }
+
+    private func flashHit(_ e: Entity) {
+        guard let body = e.findEntity(named: "body") as? ModelEntity else { return }
+        let normal = body.model?.materials
+        body.model?.materials = [UnlitMaterial(color: .red)]
+        Task { [weak body] in
+            try? await Task.sleep(for: .seconds(0.12))
+            if let normal { body?.model?.materials = normal }
+        }
+    }
+
+    private func knockDown(_ e: Entity) {
+        e.orientation = e.orientation * simd_quatf(angle: -.pi / 2, axis: [1, 0, 0])
+        e.position.y = 0.15
+    }
+
+    private func muzzleFlash(on e: Entity) {
+        let flash = ModelEntity(mesh: .generateSphere(radius: 0.12), materials: [UnlitMaterial(color: .yellow)])
+        flash.position = [0.22, 1.25, -0.8]
+        e.addChild(flash)
+        Task { [weak flash] in
+            try? await Task.sleep(for: .seconds(0.06))
+            flash?.removeFromParent()
+        }
+    }
+
+    private func explosionFlash(at pos: Vector2, radius: Float) {
+        let ball = ModelEntity(mesh: .generateSphere(radius: 1), materials: [UnlitMaterial(color: .orange)])
+        ball.position = rk(pos, y: 1)
+        ball.scale = [0.5, 0.5, 0.5]
+        world.addChild(ball)
+        Task { [weak ball] in
+            for step in 1...8 {
+                try? await Task.sleep(for: .seconds(0.04))
+                let s = radius * 0.5 * Float(step) / 8
+                ball?.scale = [s, s * 0.7, s]
+            }
+            ball?.removeFromParent()
+        }
+    }
+
+    private func playOneShot(_ name: String, at pos: Vector2, gain: Double, height: Float = 1, lifetime: Double = 3) {
+        let e = Entity()
+        e.position = rk(pos, y: height)
+        world.addChild(e)
+        sounds.play(name, on: e, gain: gain)
+        Task { [weak e] in
+            try? await Task.sleep(for: .seconds(lifetime))
+            e?.removeFromParent()
+        }
+    }
+}
+
+private final class DisplayLinkProxy: NSObject {
+    let onTick: (CADisplayLink) -> Void
+    init(_ onTick: @escaping (CADisplayLink) -> Void) { self.onTick = onTick }
+    @objc func tick(_ link: CADisplayLink) { onTick(link) }
+}

@@ -36,3 +36,10 @@ SOUND EFFECTS - CC0 (no credit required)
   radio_static_scatter.mp3 - xhunterko - opengameart.org/content/static
   04_Footsteps_and_Impacts, 05_Menu_Sounds - Kenney (www.kenney.nl),
     "Impact Sounds" and "Interface Sounds" packs
+
+PLACEHOLDER VOICES
+  Generated with Kokoro TTS (Apache 2.0), github.com/hexgrad/kokoro
+  Temporary until the real character voices are recorded.
+
+MADE FOR THIS GAME
+  mortar_whistle and bullet_whiz were synthesized for Echoes of the Enlisted.

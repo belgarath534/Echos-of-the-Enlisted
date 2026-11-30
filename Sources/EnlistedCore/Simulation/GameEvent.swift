@@ -22,6 +22,10 @@ public enum GameEvent: Equatable, Sendable {
     case flareLaunched(by: SoldierID, at: Vector2)
     case enemyMarked(SoldierID, at: Vector2)
     case structureDestroyed(name: String, at: Vector2)
+    /// The player walked into the edge of the map.
+    case blocked(SoldierID, at: Vector2)
+    /// An enemy noticed the player.
+    case enemyAlerted(SoldierID, at: Vector2)
     case objectiveUpdated(String)
     case missionComplete(String)
     case missionFailed(String)
@@ -34,7 +38,7 @@ public enum GameEvent: Equatable, Sendable {
             let .reloadStarted(_, p), let .voiceLine(_, _, p),
             let .mortarIncoming(p, _), let .chargePlanted(_, p, _),
             let .explosion(p, _), let .flareLaunched(_, p), let .enemyMarked(_, p),
-            let .structureDestroyed(_, p):
+            let .structureDestroyed(_, p), let .blocked(_, p), let .enemyAlerted(_, p):
             return p
         case .reloadFinished, .outOfAmmo, .objectiveUpdated, .missionComplete, .missionFailed:
             return nil

@@ -22,7 +22,8 @@ final class MusicPlayer {
         try? AVAudioSession.sharedInstance().setActive(true)
     }
 
-    func play(_ track: String) {
+    func play(_ track: String, volume: Float = 0.6) {
+        self.volume = volume
         guard track != currentTrack,
               let url = Bundle.main.url(forResource: track, withExtension: "mp3") else { return }
         player?.stop()
