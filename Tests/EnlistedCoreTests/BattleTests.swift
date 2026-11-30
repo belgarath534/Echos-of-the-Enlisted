@@ -85,3 +85,50 @@ private func run(_ battle: inout Battle, seconds: Double, input: PlayerInput = P
         #expect(events.contains { if case .missionComplete = $0 { true } else { false } })
     }
 }
+
+// MARK: Act II: The Foundry
+
+@Test func foundryStartsWithSixEnemiesAndNoShelling() {
+    var b = Battle(mission: .actTwoArtie)
+    let events = b.step(dt: 1.0 / 60, input: PlayerInput())
+    #expect(b.enemiesRemaining == 6)
+    #expect(events.contains(.objectiveUpdated(Mission.actTwoArtie.objective)))
+    let more = run(&b, seconds: 10)
+    #expect(!more.contains { if case .shellIncoming = $0 { true } else { false } })
+}
+
+@Test func counterattackArrivesWhenYardIsClear() {
+    var b = Battle(mission: .actTwoArtie)
+    _ = b.step(dt: 1.0 / 60, input: PlayerInput())
+    b.killAllEnemiesForTesting()
+    let events = b.step(dt: 1.0 / 60, input: PlayerInput())
+    #expect(b.outcome == nil)               // the wave is still to come
+    #expect(b.enemiesRemaining == 4)
+    #expect(events.filter { if case .enemySpawned = $0 { true } else { false } }.count == 4)
+}
+
+@Test func shellsFallOnceCounterattackStarts() {
+    var b = Battle(mission: .actTwoArtie)
+    _ = b.step(dt: 1.0 / 60, input: PlayerInput())
+    b.killAllEnemiesForTesting()
+    var events = b.step(dt: 1.0 / 60, input: PlayerInput())
+    events += run(&b, seconds: 8)
+    #expect(events.contains { if case .shellIncoming = $0 { true } else { false } })
+}
+
+@Test func clearingTheCounterattackWinsFoundry() {
+    var b = Battle(mission: .actTwoArtie)
+    _ = b.step(dt: 1.0 / 60, input: PlayerInput())
+    b.killAllEnemiesForTesting()
+    _ = b.step(dt: 1.0 / 60, input: PlayerInput())   // wave spawns
+    b.killAllEnemiesForTesting()
+    let events = b.step(dt: 1.0 / 60, input: PlayerInput())
+    #expect(b.outcome == .victory)
+    #expect(events.contains { if case .missionComplete = $0 { true } else { false } })
+}
+
+@Test func objectiveNamesAndPointsAreSet() {
+    #expect(Mission.actOneArtie.objectiveName == "the farm")
+    #expect(Mission.actTwoArtie.objectivePoint == Vector2(0, 34))
+    #expect(Mission.actTwoArtie.theme == .foundry)
+}

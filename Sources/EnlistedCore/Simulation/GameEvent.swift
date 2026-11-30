@@ -17,6 +17,10 @@ public enum GameEvent: Equatable, Sendable {
     case voiceLine(SoldierID, VoiceLine, at: Vector2)
     /// Mortar shell on the way: the whistle should start now.
     case mortarIncoming(target: Vector2, secondsUntilImpact: Double)
+    /// Enemy artillery shell on the way (the player's own radio uses mortarIncoming).
+    case shellIncoming(target: Vector2, secondsUntilImpact: Double)
+    /// A reinforcement wave appeared.
+    case enemySpawned(SoldierID, at: Vector2)
     case chargePlanted(by: SoldierID, at: Vector2, fuse: Double)
     case explosion(at: Vector2, radius: Double)
     case flareLaunched(by: SoldierID, at: Vector2)
@@ -36,7 +40,8 @@ public enum GameEvent: Equatable, Sendable {
         case let .shotFired(_, _, p), let .hit(_, _, _, p), let .missed(_, _, p),
             let .downed(_, p), let .killed(_, p), let .revived(_, _, p),
             let .reloadStarted(_, p), let .voiceLine(_, _, p),
-            let .mortarIncoming(p, _), let .chargePlanted(_, p, _),
+            let .mortarIncoming(p, _), let .shellIncoming(p, _), let .enemySpawned(_, p),
+            let .chargePlanted(_, p, _),
             let .explosion(p, _), let .flareLaunched(_, p), let .enemyMarked(_, p),
             let .structureDestroyed(_, p), let .blocked(_, p), let .enemyAlerted(_, p):
             return p

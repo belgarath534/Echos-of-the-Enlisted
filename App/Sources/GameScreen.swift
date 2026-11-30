@@ -122,9 +122,9 @@ private struct ScreenReaderControls: View {
 
                 ReaderButton("Walk forward", hint: "One step of three meters.", action: session.stepForward)
                 ReaderButton(session.autoWalking ? "Stop walking" : "Walk to objective",
-                             hint: "Walks toward the farm. Stops when enemies spot you.",
+                             hint: "Walks toward the objective. Stops when enemies spot you.",
                              action: session.toggleAutoWalk)
-                ReaderButton("Face objective", hint: "Turns you toward the farm.", action: session.faceObjective)
+                ReaderButton("Face objective", hint: "Turns you toward the objective.", action: session.faceObjective)
                 ReaderButton("Radio", value: session.radioCooldown > 0 ? "Recharging, \(session.radioCooldown) seconds" : "Ready",
                              hint: "Calls a mortar strike on your target.",
                              disabled: session.radioCooldown > 0, action: session.useRadio)
@@ -452,7 +452,7 @@ private struct PauseOverlay: View {
                     set: { playMode = $0 ? "screenReader" : "visual" }))
                     .frame(width: 280)
                     .accessibilityHint("Buttons for walking, turning and aiming, with spoken callouts. Off is visual mode with touch controls, radar and zoom.")
-                Text("Visual mode: left side walks, right side turns, buttons on the right. The radar at top left shows enemies as red dots and the farm as a house; Zoom magnifies the view. Screen reader mode uses buttons for everything, and a two-finger double tap scans. Game controllers work too.")
+                Text("Visual mode: left side walks, right side turns, buttons on the right. The radar at top left shows enemies as red dots and the objective as a house; Zoom magnifies the view. Screen reader mode uses buttons for everything, and a two-finger double tap scans. Game controllers work too.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)

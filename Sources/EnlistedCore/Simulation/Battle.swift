@@ -57,15 +57,23 @@ public struct Battle: Sendable {
     public static let mortarRange = 70.0
     public static let alertRadius = 40.0
     public static let gunfireAlertRadius = 70.0
+    /// Enemy artillery: seconds between shells, flight time, and how far from the player they land.
+    public static let shellInterval: ClosedRange<Double> = 5...8
+    public static let shellDelay = 3.0
+    public static let shellDistance: ClosedRange<Double> = 6...24
 
     private var rng: SeededRandom
     private var strikes: [(target: Vector2, impactTime: Double)] = []
+    private var pendingWaves: [Wave]
+    private var shelling = false
+    private var nextShellTime = 0.0
     private var lastBlockedTime = -10.0
     private var started = false
 
     public init(mission: Mission, seed: UInt64 = 1944) {
         self.mission = mission
         self.rng = SeededRandom(seed: seed)
+        self.pendingWaves = mission.waves
         self.playerHeading = mission.playerStartHeading
         soldiers.append(Soldier(
             id: playerID, name: mission.character.fullTitle, team: Self.playerTeam,
@@ -143,9 +151,50 @@ public struct Battle: Sendable {
         tickTimers(dt: dt, into: &events)
         updatePlayer(dt: dt, input: input, into: &events)
         updateEnemies(dt: dt, into: &events)
+        updateShelling(into: &events)
         resolveStrikes(into: &events)
+        updateWaves(into: &events)
         checkOutcome(into: &events)
         return events
+    }
+
+    /// Test helper: removes every living enemy without raising events.
+    mutating func killAllEnemiesForTesting() {
+        for i in soldiers.indices where soldiers[i].team == Self.enemyTeam {
+            soldiers[i].health = 0
+            soldiers[i].life = .dead
+        }
+    }
+
+    /// The next wave arrives once every enemy on the field is dead.
+    private mutating func updateWaves(into events: inout [GameEvent]) {
+        guard let wave = pendingWaves.first, enemiesRemaining == 0 else { return }
+        pendingWaves.removeFirst()
+        for spawn in wave.spawns {
+            let id = soldiers.count   // ids are indexes into `soldiers`
+            var s = Soldier(id: id, name: "Enemy rifleman", team: Self.enemyTeam,
+                            weapon: .serviceRifle, position: spawn)
+            s.isAware = true
+            s.nextAIShotTime = time + Double.random(in: 1.0...2.0, using: &rng)
+            soldiers.append(s)
+            events.append(.enemySpawned(id, at: spawn))
+        }
+        events.append(.objectiveUpdated(wave.message))
+        if wave.startsShelling {
+            shelling = true
+            nextShellTime = time + 4
+        }
+    }
+
+    /// Enemy artillery drops a shell near the player every few seconds.
+    private mutating func updateShelling(into events: inout [GameEvent]) {
+        guard shelling, enemiesRemaining > 0, player.isActive, time >= nextShellTime else { return }
+        nextShellTime = time + Double.random(in: Self.shellInterval, using: &rng)
+        let angle = Double.random(in: 0..<(2 * .pi), using: &rng)
+        let distance = Double.random(in: Self.shellDistance, using: &rng)
+        let target = player.position + Vector2(sin(angle), cos(angle)) * distance
+        strikes.append((target, time + Self.shellDelay))
+        events.append(.shellIncoming(target: target, secondsUntilImpact: Self.shellDelay))
     }
 
     private mutating func tickTimers(dt: Double, into events: inout [GameEvent]) {
@@ -353,7 +402,7 @@ public struct Battle: Sendable {
         if !player.isActive {
             outcome = .defeat
             events.append(.missionFailed("You are down. The perimeter is lost."))
-        } else if enemiesRemaining == 0 {
+        } else if enemiesRemaining == 0, pendingWaves.isEmpty {
             outcome = .victory
             events.append(.missionComplete(mission.completionText))
         }

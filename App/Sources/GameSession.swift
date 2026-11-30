@@ -78,7 +78,9 @@ final class GameSession {
         self.mission = mission
         self.battle = Battle(mission: mission, seed: UInt64.random(in: 1...UInt64.max))
         arView = ARView(frame: .zero, cameraMode: .nonAR, automaticallyConfigureSession: false)
-        arView.environment.background = .color(UIColor(red: 0.60, green: 0.62, blue: 0.63, alpha: 1))
+        arView.environment.background = .color(mission.theme == .foundry
+            ? UIColor(red: 0.42, green: 0.43, blue: 0.45, alpha: 1)
+            : UIColor(red: 0.60, green: 0.62, blue: 0.63, alpha: 1))
         arView.renderOptions.insert(.disableMotionBlur)
         arView.scene.addAnchor(world)
         buildWorld()
@@ -97,7 +99,7 @@ final class GameSession {
         displayLink = link
         lastTimestamp = 0
         if UIAccessibility.isVoiceOverRunning, UserDefaults.standard.string(forKey: "playMode") != "visual" {
-            announce("Screen reader controls are on. Walk to objective walks toward the farm and stops when enemies spot you. Walk forward takes one three meter step. Face nearest enemy turns you toward the closest enemy, then Fire.")
+            announce("Screen reader controls are on. Walk to objective walks toward \(mission.objectiveName) and stops when enemies spot you. Walk forward takes one three meter step. Face nearest enemy turns you toward the closest enemy, then Fire.")
         }
     }
 
@@ -149,7 +151,7 @@ final class GameSession {
 
     // MARK: Screen-reader movement (buttons instead of a drag stick)
 
-    var objectivePoint: Vector2? { mission.props.first { $0.kind == .farmhouse }?.position }
+    var objectivePoint: Vector2? { mission.objectivePoint }
 
     /// Compass direction the player is facing.
     var facingName: String {
@@ -198,14 +200,14 @@ final class GameSession {
         guard let farm = objectivePoint else { return }
         let d = battle.player.position.distance(to: farm)
         if d <= 24 {
-            announce("You are already at the farm. Scan for enemies.")
+            announce("You are already at \(mission.objectiveName). Scan for enemies.")
             return
         }
         stepRemaining = 0
         turn(toward: farm)
         autoWalking = true
         lastWalkCallout = Int(d / 10)
-        announce("Walking to the farm. \(Int(d.rounded())) meters.", queue: false)
+        announce("Walking to \(mission.objectiveName). \(Int(d.rounded())) meters.", queue: false)
     }
 
     func faceNearestEnemy() {
@@ -226,7 +228,7 @@ final class GameSession {
         cancelWalking(say: nil)
         turn(toward: farm)
         let d = Int(battle.player.position.distance(to: farm).rounded())
-        let text = "Facing the farm, \(d) meters."
+        let text = "Facing \(mission.objectiveName), \(d) meters."
         showToast(text)
         announce(text, queue: false)
     }
@@ -252,7 +254,7 @@ final class GameSession {
         if autoWalking, let farm = objectivePoint {
             let d = battle.player.position.distance(to: farm)
             if d <= 24 {
-                cancelWalking(say: "Near the farm. Scan for enemies.")
+                cancelWalking(say: "Near \(mission.objectiveName). Scan for enemies.")
             } else {
                 input.move = Vector2(0, 1)
                 let tens = Int(d / 10)
@@ -273,9 +275,11 @@ final class GameSession {
             parts.append(contacts.count == 1 ? "1 contact." : "\(contacts.count) contacts.")
             parts.append(contentsOf: contacts.prefix(3).map { $0.callout + "." })
         }
-        if let farm = mission.props.first(where: { $0.kind == .farmhouse }), outcome == nil {
-            let d = Int(battle.player.position.distance(to: farm.position).rounded())
-            if d > 15 { parts.append("The farm is at \(battle.clock(for: farm.position)) o'clock, \(d) meters.") }
+        if outcome == nil {
+            let d = Int(battle.player.position.distance(to: mission.objectivePoint).rounded())
+            if d > 15 {
+                parts.append("Objective, \(mission.objectiveName), is at \(battle.clock(for: mission.objectivePoint)) o'clock, \(d) meters.")
+            }
         }
         parts.append("Health \(health).")
         let text = parts.joined(separator: " ")
@@ -324,7 +328,8 @@ final class GameSession {
         lastPlayerPosition = p
         if footstepDistance >= 1.5 {
             footstepDistance = 0
-            sounds.play("footstep_grass_00\(Int.random(in: 0...4))", on: camera, mode: .nonSpatial, gain: -10)
+            let surface = mission.theme == .foundry ? "concrete" : "grass"
+            sounds.play("footstep_\(surface)_00\(Int.random(in: 0...4))", on: camera, mode: .nonSpatial, gain: -10)
         }
     }
 
@@ -358,6 +363,23 @@ final class GameSession {
                 // A whiz just off to the side, toward the shooter, so you hear where it came from.
                 let toward = (shooter.position - pos).normalized
                 playOneShot("bullet_whiz", at: pos + toward * 2, gain: -4, height: 1.7)
+            }
+
+        case let .enemySpawned(id, _):
+            if enemyEntities[id] == nil {
+                let e = makeSoldierEntity()
+                world.addChild(e)
+                enemyEntities[id] = e
+            }
+
+        case let .shellIncoming(target, seconds):
+            let d = Int(battle.player.position.distance(to: target).rounded())
+            let text = "Incoming! \(battle.clock(for: target)) o'clock, \(d) meters."
+            showToast(text, duration: 2.5)
+            announce(text, queue: false)
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(max(0, seconds - 2.6)))
+                self?.playOneShot("mortar_whistle", at: target, gain: 2, height: 8)
             }
 
         case let .killed(id, _):
@@ -595,14 +617,12 @@ final class GameSession {
 
         let size = Float(mission.halfExtent * 2 + 60)
         let ground = ModelEntity(mesh: .generatePlane(width: size, depth: size),
-                                 materials: [mat(0.29, 0.32, 0.21)])
+                                 materials: [mission.theme == .foundry ? mat(0.24, 0.24, 0.25) : mat(0.29, 0.32, 0.21)])
         world.addChild(ground)
 
         for prop in mission.props { world.addChild(makeProp(prop)) }
 
-        if let farm = mission.props.first(where: { $0.kind == .farmhouse }) {
-            beacon.position = rk(farm.position, y: 2)
-        }
+        beacon.position = rk(mission.objectivePoint, y: 2)
         world.addChild(beacon)
     }
 
@@ -610,9 +630,10 @@ final class GameSession {
         SimpleMaterial(color: UIColor(red: r, green: g, blue: b, alpha: 1), roughness: 1, isMetallic: false)
     }
 
-    private func box(_ w: Float, _ h: Float, _ d: Float, _ m: SimpleMaterial, y: Float) -> ModelEntity {
+    private func box(_ w: Float, _ h: Float, _ d: Float, _ m: SimpleMaterial, y: Float,
+                     x: Float = 0, z: Float = 0) -> ModelEntity {
         let e = ModelEntity(mesh: .generateBox(size: [w, h, d]), materials: [m])
-        e.position.y = y
+        e.position = [x, y, z]
         return e
     }
 
@@ -653,6 +674,23 @@ final class GameSession {
             root.addChild(canopy)
         case .cart:
             root.addChild(box(w, 0.9, d, mat(0.42, 0.31, 0.19), y: 0.8))
+        case .rails:
+            root.addChild(box(w, 0.06, d, mat(0.20, 0.19, 0.18), y: 0.03))
+            root.addChild(box(0.1, 0.15, d, mat(0.36, 0.33, 0.30), y: 0.1, x: -0.7))
+            root.addChild(box(0.1, 0.15, d, mat(0.36, 0.33, 0.30), y: 0.1, x: 0.7))
+        case .boxcar:
+            root.addChild(box(w, 3.2, d, mat(0.42, 0.20, 0.14), y: 1.9))
+            root.addChild(box(w + 0.2, 0.3, d + 0.2, mat(0.15, 0.15, 0.15), y: 3.6))
+            root.addChild(box(w - 0.2, 0.5, d + 0.4, mat(0.12, 0.12, 0.12), y: 0.25))
+        case .crates:
+            root.addChild(box(w, 1.4, d, mat(0.46, 0.34, 0.20), y: 0.7))
+            root.addChild(box(w * 0.6, 1.1, d * 0.6, mat(0.40, 0.30, 0.18), y: 1.95))
+        case .foundry:
+            root.addChild(box(w, 14, d, mat(0.30, 0.24, 0.21), y: 7))
+            root.addChild(box(w + 1, 1.2, d + 1, mat(0.14, 0.14, 0.15), y: 14.6))
+            root.addChild(box(8, 7, 0.3, mat(0.05, 0.05, 0.05), y: 3.5, x: 0, z: d / 2 + 0.1))
+        case .chimney:
+            root.addChild(box(w * 0.6, 28, d * 0.6, mat(0.28, 0.21, 0.18), y: 14))
         }
         return root
     }

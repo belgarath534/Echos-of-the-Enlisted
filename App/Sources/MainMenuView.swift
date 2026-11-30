@@ -26,7 +26,9 @@ struct MainMenuView: View {
                         .font(.headline)
                         .foregroundStyle(.secondary)
 
-                    NavigationLink("Play Act I: The Approach") { ActOneBriefingView() }
+                    NavigationLink("Play Act I: The Approach") { MissionBriefingView(mission: .actOneArtie) }
+                        .menuButton()
+                    NavigationLink("Play Act II: The Foundry") { MissionBriefingView(mission: .actTwoArtie) }
                         .menuButton()
                     NavigationLink("Credits") { CreditsView() }
                         .menuButton()
@@ -104,10 +106,10 @@ struct PlayModePicker: View {
     }
 }
 
-struct ActOneBriefingView: View {
+struct MissionBriefingView: View {
     @Environment(MusicPlayer.self) private var music
     @State private var playing = false
-    private let mission = Mission.actOneArtie
+    let mission: Mission
 
     var body: some View {
         ScrollView {
