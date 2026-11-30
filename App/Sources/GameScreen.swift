@@ -34,10 +34,12 @@ struct GameScreen: View {
 private struct MissionView: View {
     @Bindable var session: GameSession
     let onExit: () -> Void
-    @AppStorage("screenReaderControls") private var forceReaderControls = false
+    @AppStorage("playMode") private var playMode = ""
     @State private var voiceOverOn = UIAccessibility.isVoiceOverRunning
 
-    private var screenReaderControls: Bool { voiceOverOn || forceReaderControls }
+    /// The player's choice ("visual" or "screenReader"); until they have
+    /// chosen, follow whether VoiceOver is running.
+    private var screenReaderControls: Bool { playMode.isEmpty ? voiceOverOn : playMode == "screenReader" }
 
     var body: some View {
         ZStack {
@@ -68,6 +70,14 @@ private struct MissionView: View {
                 ControlsLayer(session: session)
             }
             HUDLayer(session: session)
+
+            RadarView(dots: session.radarDots)
+                .frame(width: 110, height: 110)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .padding(.top, 96)
+                .padding(.leading, 20)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
 
             if session.isPaused, session.outcome == nil {
                 PauseOverlay(session: session, onExit: onExit)
@@ -246,7 +256,7 @@ private struct TurnPad: View {
                 DragGesture(minimumDistance: 0)
                     .onChanged { v in
                         let x = v.location.x
-                        if let lastX { session.pendingTurn += Double(x - lastX) * 0.008 }
+                        if let lastX { session.pendingTurn += Double(x - lastX) * 0.008 * session.turnScale }
                         lastX = x
                     }
                     .onEnded { _ in lastX = nil })
@@ -267,6 +277,8 @@ private struct ActionButtons: View {
                             hint: nil, disabled: session.isReloading, action: session.reload)
                 SmallButton(title: "Scan", systemImage: "dot.radiowaves.up.forward",
                             hint: "Says where enemies are.", disabled: false, action: session.scan)
+                SmallButton(title: session.zoomButtonTitle, systemImage: "scope",
+                            hint: "Zooms the view in to see farther.", disabled: false, action: session.cycleZoom)
             }
             FireButton(session: session)
         }
@@ -391,10 +403,39 @@ private struct HUDLayer: View {
     }
 }
 
+/// Top-down radar: you are the triangle in the middle, up is straight ahead.
+private struct RadarView: View {
+    let dots: [RadarDot]
+
+    var body: some View {
+        GeometryReader { geo in
+            let r = min(geo.size.width, geo.size.height) / 2
+            ZStack {
+                Circle().fill(.black.opacity(0.5))
+                Circle().stroke(.white.opacity(0.4), lineWidth: 1.5)
+                Circle().stroke(.white.opacity(0.2), lineWidth: 1).scaleEffect(0.5)
+                Image(systemName: "triangle.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.white)
+                ForEach(dots) { dot in
+                    Group {
+                        if dot.isObjective {
+                            Image(systemName: "house.fill").font(.system(size: 12)).foregroundStyle(.white)
+                        } else {
+                            Circle().fill(.red).frame(width: 8, height: 8)
+                        }
+                    }
+                    .offset(x: dot.x * (r - 8), y: dot.y * (r - 8))
+                }
+            }
+        }
+    }
+}
+
 private struct PauseOverlay: View {
     let session: GameSession
     let onExit: () -> Void
-    @AppStorage("screenReaderControls") private var forceReaderControls = false
+    @AppStorage("playMode") private var playMode = ""
 
     var body: some View {
         ZStack {
@@ -406,10 +447,12 @@ private struct PauseOverlay: View {
                 OverlayButton(title: "Resume") { session.isPaused = false }
                 OverlayButton(title: "Restart mission") { session.restart() }
                 OverlayButton(title: "Quit to main menu", action: onExit)
-                Toggle("Screen reader controls", isOn: $forceReaderControls)
+                Toggle("Screen reader mode", isOn: Binding(
+                    get: { playMode == "screenReader" },
+                    set: { playMode = $0 ? "screenReader" : "visual" }))
                     .frame(width: 280)
-                    .accessibilityHint("Buttons for walking, turning and aiming. Always on while VoiceOver is running.")
-                Text("Controls: left side walks, right side turns. Fire, Reload, Radio and Scan are on the right. With VoiceOver, two-finger double tap scans and the scrub gesture pauses. Game controllers work too.")
+                    .accessibilityHint("Buttons for walking, turning and aiming, with spoken callouts. Off is visual mode with touch controls, radar and zoom.")
+                Text("Visual mode: left side walks, right side turns, buttons on the right. The radar at top left shows enemies as red dots and the farm as a house; Zoom magnifies the view. Screen reader mode uses buttons for everything, and a two-finger double tap scans. Game controllers work too.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)

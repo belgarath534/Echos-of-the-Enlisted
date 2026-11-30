@@ -4,6 +4,8 @@ import UIKit
 
 struct MainMenuView: View {
     @Environment(MusicPlayer.self) private var music
+    @AppStorage("playMode") private var playMode = ""
+    @State private var askMode = false
 
     var body: some View {
         NavigationStack {
@@ -28,6 +30,13 @@ struct MainMenuView: View {
                         .menuButton()
                     NavigationLink("Credits") { CreditsView() }
                         .menuButton()
+                    Button {
+                        askMode = true
+                    } label: {
+                        Text("Play mode: \(playMode == "screenReader" ? "Screen reader" : playMode == "visual" ? "Visual" : "Not set")")
+                            .menuButtonLabel()
+                    }
+                    .accessibilityHint("Choose between visual mode and screen reader mode.")
 
                     Toggle("Music", isOn: Binding(
                         get: { !music.isMuted },
@@ -38,7 +47,60 @@ struct MainMenuView: View {
             .padding(32)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.black)
+            .onAppear { if playMode.isEmpty { askMode = true } }
+            .fullScreenCover(isPresented: $askMode) {
+                PlayModePicker { choice in
+                    playMode = choice
+                    askMode = false
+                }
+            }
         }
+    }
+}
+
+/// Asked on first launch, and from the main menu any time.
+struct PlayModePicker: View {
+    let onChoose: (String) -> Void
+
+    var body: some View {
+        let screenReaderFirst = UIAccessibility.isVoiceOverRunning
+        VStack(alignment: .leading, spacing: 16) {
+            Text("How will you play?")
+                .font(.largeTitle.bold())
+                .accessibilityAddTraits(.isHeader)
+            Text("You can change this later from the main menu.")
+                .foregroundStyle(.secondary)
+
+            if screenReaderFirst { screenReaderButton; visualButton } else { visualButton; screenReaderButton }
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(Color.black)
+        .foregroundStyle(.white)
+    }
+
+    private var visualButton: some View {
+        Button { onChoose("visual") } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Visual mode").font(.title2.weight(.semibold))
+                Text("Touch controls, a radar showing enemies, and a zoom button.").font(.subheadline)
+            }
+            .modeCard()
+        }
+        .accessibilityLabel("Visual mode")
+        .accessibilityHint("Touch controls, a radar showing enemies, and a zoom button.")
+    }
+
+    private var screenReaderButton: some View {
+        Button { onChoose("screenReader") } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Screen reader mode").font(.title2.weight(.semibold))
+                Text("Buttons for walking, turning and aiming, and spoken callouts for VoiceOver.").font(.subheadline)
+            }
+            .modeCard()
+        }
+        .accessibilityLabel("Screen reader mode")
+        .accessibilityHint("Buttons for walking, turning and aiming, and spoken callouts for VoiceOver.")
     }
 }
 
@@ -110,6 +172,22 @@ struct CreditsView: View {
 }
 
 private extension View {
+    func modeCard() -> some View {
+        self
+            .padding(16)
+            .frame(maxWidth: 560, alignment: .leading)
+            .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    func menuButtonLabel() -> some View {
+        self
+            .font(.title2.weight(.semibold))
+            .padding(.vertical, 12)
+            .padding(.horizontal, 20)
+            .frame(maxWidth: 320, alignment: .leading)
+            .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+    }
+
     func menuButton() -> some View {
         self
             .font(.title2.weight(.semibold))

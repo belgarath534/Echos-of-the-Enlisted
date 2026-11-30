@@ -4,6 +4,14 @@ import Observation
 import RealityKit
 import UIKit
 
+struct RadarDot: Identifiable, Equatable {
+    let id: Int
+    /// -1...1 across the radar; up (negative y) is straight ahead.
+    let x: Double
+    let y: Double
+    let isObjective: Bool
+}
+
 /// Runs one mission: owns the simulation, the 3D scene and the audio, reads
 /// touch and game-controller input, and publishes HUD state for SwiftUI.
 @MainActor @Observable
@@ -24,6 +32,9 @@ final class GameSession {
     private(set) var damageFlash = 0.0
     /// Screen-reader controls: true while auto-walking toward the objective.
     private(set) var autoWalking = false
+    private(set) var radarDots: [RadarDot] = []
+    /// 0 = normal view, 1 = 2x zoom, 2 = 4x zoom.
+    private(set) var zoomLevel = 0
     var isPaused = false
 
     // MARK: Input from the touch controls
@@ -85,7 +96,7 @@ final class GameSession {
         link.add(to: .main, forMode: .common)
         displayLink = link
         lastTimestamp = 0
-        if UIAccessibility.isVoiceOverRunning {
+        if UIAccessibility.isVoiceOverRunning, UserDefaults.standard.string(forKey: "playMode") != "visual" {
             announce("Screen reader controls are on. Walk to objective walks toward the farm and stops when enemies spot you. Walk forward takes one three meter step. Face nearest enemy turns you toward the closest enemy, then Fire.")
         }
     }
@@ -145,6 +156,23 @@ final class GameSession {
         let names = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"]
         let i = Int((battle.playerHeading / (.pi / 4)).rounded())
         return names[((i % 8) + 8) % 8]
+    }
+
+    // MARK: Zoom (visual mode)
+
+    private static let fieldsOfView: [Float] = [70, 35, 18]
+    private static let turnScales: [Double] = [1, 0.5, 0.25]
+
+    /// Slower turning while zoomed, so aiming stays controllable.
+    var turnScale: Double { Self.turnScales[zoomLevel] }
+    /// What the zoom button will do next.
+    var zoomButtonTitle: String { ["Zoom 2x", "Zoom 4x", "Zoom off"][zoomLevel] }
+
+    func cycleZoom() {
+        zoomLevel = (zoomLevel + 1) % Self.fieldsOfView.count
+        camera.camera.fieldOfViewInDegrees = Self.fieldsOfView[zoomLevel]
+        UISounds.play("menu_tick_001")
+        showToast(zoomLevel == 0 ? "Zoom off" : "Zoom \(zoomLevel * 2)x")
     }
 
     func stepForward() {
@@ -438,6 +466,8 @@ final class GameSession {
             }
         }
 
+        updateRadar()
+
         let radioReady = p.gadgetCooldown <= 0
         if radioReady, !radioWasReady, outcome == nil { announce("Radio ready.") }
         radioWasReady = radioReady
@@ -446,6 +476,28 @@ final class GameSession {
             lastHealthWarning = threshold
             announce("Health \(health).", queue: false)
         }
+    }
+
+    /// Top-down radar around the player, up = straight ahead. Enemies are
+    /// red dots, the farm is a house; anything beyond range sits on the edge.
+    private func updateRadar() {
+        let range = 100.0
+        let p = battle.player.position
+        let fwd = battle.playerForward
+        let right = Vector2(fwd.y, -fwd.x)
+        func dot(_ id: Int, _ pos: Vector2, objective: Bool) -> RadarDot {
+            let rel = pos - p
+            var x = (rel.x * right.x + rel.y * right.y) / range
+            var y = -(rel.x * fwd.x + rel.y * fwd.y) / range
+            let len = (x * x + y * y).squareRoot()
+            if len > 1 { x /= len; y /= len }
+            return RadarDot(id: id, x: x, y: y, isObjective: objective)
+        }
+        var dots = battle.soldiers
+            .filter { $0.team == Battle.enemyTeam && $0.isActive }
+            .map { dot($0.id, $0.position, objective: false) }
+        if let farm = objectivePoint { dots.append(dot(-1, farm, objective: true)) }
+        set(\.radarDots, dots)
     }
 
     private func set<T: Equatable>(_ keyPath: ReferenceWritableKeyPath<GameSession, T>, _ value: T) {
@@ -507,11 +559,21 @@ final class GameSession {
             e.position = rk(s.position)
             let d = p.position - s.position
             e.orientation = yaw(atan2(d.x, d.y))
+            // Red marker over each enemy, scaled up with distance so it stays
+            // visible from far away.
+            if let marker = e.findEntity(named: "marker") {
+                let scale = Float(max(1, d.length / 8))
+                marker.scale = [scale, scale, scale]
+                marker.position.y = 2.3 + 0.12 * scale
+            }
         }
     }
 
     private func buildWorld() {
         camera.camera.fieldOfViewInDegrees = 70
+        // The default view distance is 100 m, which cut off the far enemies and the farm.
+        camera.camera.near = 0.05
+        camera.camera.far = 600
         world.addChild(camera)
         arView.audioListener = camera
 
@@ -609,6 +671,10 @@ final class GameSession {
         rifle.position.x = 0.22
         rifle.position.z = -0.3
         body.name = "body"
+        let marker = ModelEntity(mesh: .generateSphere(radius: 0.15), materials: [UnlitMaterial(color: .red)])
+        marker.name = "marker"
+        marker.position.y = 2.4
+        root.addChild(marker)
         for part in [body, legs, head, helmet, rifle] { root.addChild(part) }
         return root
     }
@@ -624,6 +690,7 @@ final class GameSession {
     }
 
     private func knockDown(_ e: Entity) {
+        e.findEntity(named: "marker")?.removeFromParent()
         e.orientation = e.orientation * simd_quatf(angle: -.pi / 2, axis: [1, 0, 0])
         e.position.y = 0.15
     }
