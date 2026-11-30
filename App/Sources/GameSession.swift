@@ -25,7 +25,7 @@ final class GameSession {
     private(set) var enemiesRemaining = 0
     private(set) var objective = ""
     private(set) var toast: String?
-    private(set) var radioCooldown = 0
+    private(set) var gadgetCooldown = 0
     private(set) var aimLocked = false
     private(set) var outcome: BattleOutcome?
     private(set) var outcomeText = ""
@@ -64,7 +64,9 @@ final class GameSession {
     @ObservationIgnored private var lastAlertAnnouncement = -10.0
     @ObservationIgnored private var toastExpiry = 0.0
     @ObservationIgnored private var lastHealthWarning = 100
-    @ObservationIgnored private var radioWasReady = true
+    @ObservationIgnored private var gadgetWasReady = true
+    @ObservationIgnored private var flareJustLaunched = false
+    @ObservationIgnored private var marksThisFrame = 0
     @ObservationIgnored private var pad = PadState()
     @ObservationIgnored private var stepRemaining = 0.0
     @ObservationIgnored private var stepDirection = 1.0
@@ -78,9 +80,13 @@ final class GameSession {
         self.mission = mission
         self.battle = Battle(mission: mission, seed: UInt64.random(in: 1...UInt64.max))
         arView = ARView(frame: .zero, cameraMode: .nonAR, automaticallyConfigureSession: false)
-        arView.environment.background = .color(mission.theme == .foundry
-            ? UIColor(red: 0.42, green: 0.43, blue: 0.45, alpha: 1)
-            : UIColor(red: 0.60, green: 0.62, blue: 0.63, alpha: 1))
+        let sky: UIColor
+        switch mission.theme {
+        case .farmland: sky = UIColor(red: 0.60, green: 0.62, blue: 0.63, alpha: 1)
+        case .foundry: sky = UIColor(red: 0.42, green: 0.43, blue: 0.45, alpha: 1)
+        case .viaduct: sky = UIColor(red: 0.26, green: 0.28, blue: 0.31, alpha: 1)
+        }
+        arView.environment.background = .color(sky)
         arView.renderOptions.insert(.disableMotionBlur)
         arView.scene.addAnchor(world)
         buildWorld()
@@ -127,7 +133,7 @@ final class GameSession {
         isPaused = false
         damageFlash = 0
         lastHealthWarning = 100
-        radioWasReady = true
+        gadgetWasReady = true
         lastPlayerPosition = battle.player.position
         for s in battle.soldiers where s.team == Battle.enemyTeam {
             let e = makeSoldierEntity()
@@ -135,6 +141,9 @@ final class GameSession {
             enemyEntities[s.id] = e
         }
         sounds.play("war_drums_loop", on: beacon, gain: -14, loop: true)
+        if mission.theme == .viaduct {
+            ambience = sounds.play("rain_and_thunder_loop", on: camera, mode: .ambient, gain: -4, loop: true)
+        }
         syncScene()
         refreshHUD()
     }
@@ -143,7 +152,11 @@ final class GameSession {
 
     func fireBurst() { burstRemaining = 0.6 }
     func reload() { reloadRequested = true }
-    func useRadio() { gadgetRequested = true }
+    func useGadget() { gadgetRequested = true }
+
+    /// This soldier's special kit (radio, charge, flare or field kit).
+    var gadget: Gadget { mission.character.gadget }
+    private var usesSMG: Bool { ["thompson_m1a1", "mp40"].contains(mission.character.weapon.id) }
     func snapTurn(degrees: Double) {
         pendingTurn += degrees * .pi / 180
         UISounds.play("menu_switch_001", volume: 0.4)
@@ -310,6 +323,13 @@ final class GameSession {
 
             let events = battle.step(dt: dt, input: input)
             events.forEach(handle)
+            if flareJustLaunched {
+                flareJustLaunched = false
+                let text = marksThisFrame == 0 ? "Flare up. No enemies near it."
+                    : marksThisFrame == 1 ? "Flare up. 1 enemy marked." : "Flare up. \(marksThisFrame) enemies marked."
+                showToast(text)
+                announce(text, queue: false)
+            }
             footsteps()
         }
         pendingTurn = 0
@@ -328,7 +348,12 @@ final class GameSession {
         lastPlayerPosition = p
         if footstepDistance >= 1.5 {
             footstepDistance = 0
-            let surface = mission.theme == .foundry ? "concrete" : "grass"
+            let surface: String
+            switch mission.theme {
+            case .farmland: surface = "grass"
+            case .foundry: surface = "concrete"
+            case .viaduct: surface = "wood"
+            }
             sounds.play("footstep_\(surface)_00\(Int.random(in: 0...4))", on: camera, mode: .nonSpatial, gain: -10)
         }
     }
@@ -340,7 +365,7 @@ final class GameSession {
         switch event {
         case let .shotFired(shooter, _, _):
             if shooter == pid {
-                sounds.play("smg_shot", on: camera, mode: .nonSpatial, gain: -6)
+                sounds.play(usesSMG ? "smg_shot" : "rifle_shot", on: camera, mode: .nonSpatial, gain: usesSMG ? -6 : -3)
                 lightHaptic.impactOccurred(intensity: 0.5)
             } else if let e = enemyEntities[shooter] {
                 sounds.play("rifle_shot", on: e, gain: 0)
@@ -364,6 +389,42 @@ final class GameSession {
                 let toward = (shooter.position - pos).normalized
                 playOneShot("bullet_whiz", at: pos + toward * 2, gain: -4, height: 1.7)
             }
+
+        case let .chargePlanted(_, target, fuse):
+            playOneShot("impactMetal_medium_000", at: target, gain: 0, height: 0.3)
+            let text = "Charge set. \(Int(fuse)) seconds."
+            showToast(text)
+            announce(text, queue: false)
+
+        case let .flareLaunched(_, target):
+            sounds.play("pistol_shot", on: camera, mode: .nonSpatial, gain: -8)
+            flareJustLaunched = true
+            marksThisFrame = 0
+            flareLight(at: target)
+
+        case .enemyMarked:
+            marksThisFrame += 1
+
+        case let .healed(_, amount):
+            if amount <= 0 {
+                showToast("Already at full health")
+                announce("Already at full health.")
+            } else {
+                UISounds.play("menu_open_001")
+                let text = "Patched up. Health \(Int(battle.player.health.rounded()))."
+                showToast(text)
+                announce(text, queue: false)
+            }
+
+        case let .structureDestroyed(_, pos):
+            playOneShot("explosion_big", at: pos, gain: 10, height: 2, lifetime: 6)
+            heavyHaptic.impactOccurred(intensity: 1)
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(0.5))
+                self?.playOneShot("explosion_big", at: pos, gain: 8, height: -6, lifetime: 6)
+            }
+            showToast("The eastern span collapses into the river!", duration: 4)
+            collapseSpan()
 
         case let .enemySpawned(id, _):
             if enemyEntities[id] == nil {
@@ -391,7 +452,7 @@ final class GameSession {
 
         case let .reloadStarted(id, _):
             if id == pid {
-                sounds.play("reload_rifle", on: camera, mode: .nonSpatial, gain: -4)
+                sounds.play(usesSMG ? "reload_rifle" : "reload_bolt", on: camera, mode: .nonSpatial, gain: -4)
                 showToast("Reloading")
             } else if let e = enemyEntities[id] {
                 sounds.play("reload_bolt", on: e, gain: -4)
@@ -459,7 +520,9 @@ final class GameSession {
         fireHeld = false
         beacon.stopAllAudio()
         if result == .victory {
-            ambience = sounds.play("rain_and_thunder_loop", on: camera, mode: .ambient, gain: -6, loop: true)
+            if ambience == nil {
+                ambience = sounds.play("rain_and_thunder_loop", on: camera, mode: .ambient, gain: -6, loop: true)
+            }
             UISounds.play("menu_confirmation_002")
             announce("Mission complete. " + text, queue: false)
         } else {
@@ -477,7 +540,7 @@ final class GameSession {
         set(\.reserve, p.reserveRounds)
         set(\.isReloading, p.isReloading)
         set(\.enemiesRemaining, battle.enemiesRemaining)
-        set(\.radioCooldown, Int(p.gadgetCooldown.rounded(.up)))
+        set(\.gadgetCooldown, Int(p.gadgetCooldown.rounded(.up)))
 
         let locked = battle.aimTarget != nil && outcome == nil
         if locked != aimLocked {
@@ -491,8 +554,8 @@ final class GameSession {
         updateRadar()
 
         let radioReady = p.gadgetCooldown <= 0
-        if radioReady, !radioWasReady, outcome == nil { announce("Radio ready.") }
-        radioWasReady = radioReady
+        if radioReady, !gadgetWasReady, outcome == nil { announce("\(gadget.shortName) ready.") }
+        gadgetWasReady = radioReady
 
         for threshold in [50, 25] where health <= threshold && lastHealthWarning > threshold && health > 0 {
             lastHealthWarning = threshold
@@ -599,8 +662,9 @@ final class GameSession {
         world.addChild(camera)
         arView.audioListener = camera
 
-        // Thompson, held low and to the right.
-        let gun = ModelEntity(mesh: .generateBox(size: [0.07, 0.09, 0.6], cornerRadius: 0.01),
+        // Weapon held low and to the right: short for submachine guns, long for rifles.
+        let gunLength: Float = usesSMG ? 0.6 : 0.95
+        let gun = ModelEntity(mesh: .generateBox(size: [0.07, 0.09, gunLength], cornerRadius: 0.01),
                               materials: [SimpleMaterial(color: UIColor(white: 0.15, alpha: 1), roughness: 0.6, isMetallic: true)])
         gun.position = [0.22, -0.24, -0.55]
         let stock = ModelEntity(mesh: .generateBox(size: [0.06, 0.12, 0.25], cornerRadius: 0.01),
@@ -610,20 +674,54 @@ final class GameSession {
         camera.addChild(gun)
 
         let sun = DirectionalLight()
-        sun.light.intensity = 2200
+        sun.light.intensity = mission.theme == .viaduct ? 1300 : 2200
         sun.light.color = UIColor(white: 0.9, alpha: 1)
         sun.look(at: .zero, from: [30, 60, 40], relativeTo: nil)
         world.addChild(sun)
 
         let size = Float(mission.halfExtent * 2 + 60)
         let ground = ModelEntity(mesh: .generatePlane(width: size, depth: size),
-                                 materials: [mission.theme == .foundry ? mat(0.24, 0.24, 0.25) : mat(0.29, 0.32, 0.21)])
+                                 materials: [groundMaterial()])
+        // On the viaduct the "ground" is the river far below the deck.
+        if mission.theme == .viaduct { ground.position.y = -14 }
         world.addChild(ground)
 
         for prop in mission.props { world.addChild(makeProp(prop)) }
 
         beacon.position = rk(mission.objectivePoint, y: 2)
         world.addChild(beacon)
+    }
+
+    private func groundMaterial() -> SimpleMaterial {
+        switch mission.theme {
+        case .farmland: mat(0.29, 0.32, 0.21)
+        case .foundry: mat(0.24, 0.24, 0.25)
+        case .viaduct: mat(0.14, 0.18, 0.20)
+        }
+    }
+
+    /// Flare hanging over the target for a few seconds.
+    private func flareLight(at pos: Vector2) {
+        let flare = ModelEntity(mesh: .generateSphere(radius: 0.6), materials: [UnlitMaterial(color: .yellow)])
+        flare.position = rk(pos, y: 18)
+        world.addChild(flare)
+        Task { [weak flare] in
+            try? await Task.sleep(for: .seconds(4))
+            flare?.removeFromParent()
+        }
+    }
+
+    /// Drops the eastern span into the river.
+    private func collapseSpan() {
+        guard let span = world.findEntity(named: "eastSpan") else { return }
+        Task { [weak span] in
+            for step in 1...30 {
+                try? await Task.sleep(for: .seconds(0.05))
+                guard let span else { return }
+                span.position.y -= 0.4 + Float(step) * 0.02
+                span.orientation = span.orientation * simd_quatf(angle: 0.006, axis: [0, 0, 1])
+            }
+        }
     }
 
     private func mat(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> SimpleMaterial {
@@ -691,6 +789,23 @@ final class GameSession {
             root.addChild(box(8, 7, 0.3, mat(0.05, 0.05, 0.05), y: 3.5, x: 0, z: d / 2 + 0.1))
         case .chimney:
             root.addChild(box(w * 0.6, 28, d * 0.6, mat(0.28, 0.21, 0.18), y: 14))
+        case .deck, .eastSpan:
+            root.addChild(box(w, 1.2, d, mat(0.30, 0.27, 0.24), y: -0.6))
+            root.addChild(box(w, 6, 2, mat(0.22, 0.20, 0.19), y: -4.2))   // underside beam
+            if prop.kind == .eastSpan { root.name = "eastSpan" }
+        case .girder:
+            root.addChild(box(w, 0.3, d, mat(0.33, 0.20, 0.14), y: 3.4))
+            root.addChild(box(w, 0.3, d, mat(0.33, 0.20, 0.14), y: 1.0))
+            var x = -w / 2
+            while x <= w / 2 {
+                root.addChild(box(0.35, 3.6, d, mat(0.30, 0.18, 0.13), y: 1.8, x: x))
+                x += 6
+            }
+        case .wreck:
+            root.addChild(box(w, 1.6, d, mat(0.16, 0.15, 0.14), y: 1.0))
+            root.addChild(box(w * 0.35, 1.2, d * 0.95, mat(0.13, 0.12, 0.12), y: 2.3, x: w * 0.3))
+        case .sandbags:
+            root.addChild(box(w, 0.9, d, mat(0.55, 0.48, 0.34), y: 0.45))
         }
         return root
     }

@@ -13,6 +13,8 @@ public enum GameEvent: Equatable, Sendable {
     case revived(SoldierID, by: SoldierID, at: Vector2)
     case reloadStarted(SoldierID, at: Vector2)
     case reloadFinished(SoldierID)
+    /// Field trauma kit used; amount is 0 if already at full health.
+    case healed(SoldierID, amount: Double)
     case outOfAmmo(SoldierID)
     case voiceLine(SoldierID, VoiceLine, at: Vector2)
     /// Mortar shell on the way: the whistle should start now.
@@ -45,7 +47,7 @@ public enum GameEvent: Equatable, Sendable {
             let .explosion(p, _), let .flareLaunched(_, p), let .enemyMarked(_, p),
             let .structureDestroyed(_, p), let .blocked(_, p), let .enemyAlerted(_, p):
             return p
-        case .reloadFinished, .outOfAmmo, .objectiveUpdated, .missionComplete, .missionFailed:
+        case .reloadFinished, .healed, .outOfAmmo, .objectiveUpdated, .missionComplete, .missionFailed:
             return nil
         }
     }

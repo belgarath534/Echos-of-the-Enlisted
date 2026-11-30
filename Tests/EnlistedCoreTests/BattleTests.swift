@@ -132,3 +132,98 @@ private func run(_ battle: inout Battle, seconds: Double, input: PlayerInput = P
     #expect(Mission.actTwoArtie.objectivePoint == Vector2(0, 34))
     #expect(Mission.actTwoArtie.theme == .foundry)
 }
+
+// MARK: All four soldiers, Act III
+
+@Test func everyActWorksForEverySoldier() {
+    for act in 1...3 {
+        for c in PlayableCharacter.roster {
+            let m = Mission.act(act, as: c)
+            #expect(m.character == c)
+            #expect(abs(m.playerStart.x) <= m.halfExtent && abs(m.playerStart.y) <= m.halfExtent)
+            var b = Battle(mission: m)
+            let events = b.step(dt: 1.0 / 60, input: PlayerInput())
+            #expect(b.player.weapon == c.weapon)
+            #expect(events.contains { if case .voiceLine(0, _, _) = $0 { true } else { false } })
+        }
+    }
+    #expect(Mission.act(1, as: .artie).playerStart == Mission.actOneArtie.playerStart)
+}
+
+@Test func viaductKeepsPlayerOnTheBridge() {
+    var b = Battle(mission: .act(3, as: .artie))
+    var input = PlayerInput()
+    input.move = Vector2(-1, 0)   // strafe left, toward the north rail
+    _ = run(&b, seconds: 4, input: input)
+    #expect(abs(b.player.position.y) <= 5.5 + 0.001)
+}
+
+@Test func actThreeOpensWithTheSectorNineLine() {
+    var b = Battle(mission: .act(3, as: .nadia))
+    let events = b.step(dt: 1.0 / 60, input: PlayerInput())
+    #expect(events.contains { if case .voiceLine(0, let l, _) = $0 { l.trigger == .sector9 } else { false } })
+}
+
+@Test func artieSeesTheEasternSpanCollapse() {
+    var b = Battle(mission: .act(3, as: .artie))
+    _ = b.step(dt: 1.0 / 60, input: PlayerInput())
+    var events: [GameEvent] = []
+    for _ in 0..<3 {   // initial enemies, then two waves
+        b.killAllEnemiesForTesting()
+        events += b.step(dt: 1.0 / 60, input: PlayerInput())
+    }
+    #expect(b.outcome == .victory)
+    #expect(events.contains { if case .structureDestroyed = $0 { true } else { false } })
+}
+
+@Test func lukasHasToBlowTheBridgeHimself() {
+    var b = Battle(mission: .act(3, as: .lukas))
+    _ = b.step(dt: 1.0 / 60, input: PlayerInput())
+    var events: [GameEvent] = []
+    for _ in 0..<3 {
+        b.killAllEnemiesForTesting()
+        events += b.step(dt: 1.0 / 60, input: PlayerInput())
+    }
+    #expect(b.outcome == nil)
+    #expect(b.awaitingCharge)
+
+    // Walk east to the eastern span (he starts at x = -90 facing east).
+    var walk = PlayerInput()
+    walk.move = Vector2(0, 1)
+    while b.player.position.x < 57 { _ = b.step(dt: 1.0 / 60, input: walk) }
+    var plant = PlayerInput()
+    plant.useGadget = true
+    events = b.step(dt: 1.0 / 60, input: plant)
+    #expect(events.contains { if case .chargePlanted = $0 { true } else { false } })
+    events += run(&b, seconds: Battle.chargeFuse + 0.5)
+    #expect(b.outcome == .victory)
+    #expect(events.contains { if case .structureDestroyed = $0 { true } else { false } })
+    #expect(b.player.isActive)   // his own charge does not hurt him
+}
+
+@Test func nadiaFiresAFlare() {
+    var b = Battle(mission: .act(1, as: .nadia))
+    var input = PlayerInput()
+    input.useGadget = true
+    let events = b.step(dt: 1.0 / 60, input: input)
+    #expect(events.contains { if case .flareLaunched = $0 { true } else { false } })
+    #expect(b.player.gadgetCooldown > 0)
+}
+
+@Test func kenjiFieldKitDoesNothingAtFullHealth() {
+    var b = Battle(mission: .act(1, as: .kenji))
+    var input = PlayerInput()
+    input.useGadget = true
+    let events = b.step(dt: 1.0 / 60, input: input)
+    #expect(events.contains(.healed(0, amount: 0)))
+    #expect(b.player.gadgetCooldown == 0)
+}
+
+@Test func ownMortarDoesNotHurtThePlayer() {
+    var b = Battle(mission: .actOneArtie)
+    var input = PlayerInput()
+    input.useGadget = true
+    _ = b.step(dt: 1.0 / 60, input: input)   // no enemy in range: lands 40 m ahead
+    _ = run(&b, seconds: Battle.mortarDelay + 0.5)
+    #expect(b.player.health == b.player.maxHealth)
+}

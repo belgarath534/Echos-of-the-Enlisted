@@ -125,9 +125,10 @@ private struct ScreenReaderControls: View {
                              hint: "Walks toward the objective. Stops when enemies spot you.",
                              action: session.toggleAutoWalk)
                 ReaderButton("Face objective", hint: "Turns you toward the objective.", action: session.faceObjective)
-                ReaderButton("Radio", value: session.radioCooldown > 0 ? "Recharging, \(session.radioCooldown) seconds" : "Ready",
-                             hint: "Calls a mortar strike on your target.",
-                             disabled: session.radioCooldown > 0, action: session.useRadio)
+                ReaderButton(session.gadget.shortName,
+                             value: session.gadgetCooldown > 0 ? "Recharging, \(session.gadgetCooldown) seconds" : "Ready",
+                             hint: session.gadget.usageHint,
+                             disabled: session.gadgetCooldown > 0, action: session.useGadget)
 
                 ReaderButton("Turn left", hint: "Turns 45 degrees.") { session.snapTurn(degrees: -45) }
                 ReaderButton("Turn right", hint: "Turns 45 degrees.") { session.snapTurn(degrees: 45) }
@@ -269,10 +270,11 @@ private struct ActionButtons: View {
     var body: some View {
         HStack(alignment: .bottom, spacing: 14) {
             VStack(spacing: 12) {
-                SmallButton(title: session.radioCooldown > 0 ? "Radio \(session.radioCooldown)" : "Radio",
-                            systemImage: "antenna.radiowaves.left.and.right",
-                            hint: "Calls in a mortar strike on your target.",
-                            disabled: session.radioCooldown > 0, action: session.useRadio)
+                SmallButton(title: session.gadgetCooldown > 0
+                                ? "\(session.gadget.shortName) \(session.gadgetCooldown)" : session.gadget.shortName,
+                            systemImage: gadgetIcon(session.gadget),
+                            hint: session.gadget.usageHint,
+                            disabled: session.gadgetCooldown > 0, action: session.useGadget)
                 SmallButton(title: "Reload", systemImage: "arrow.clockwise",
                             hint: nil, disabled: session.isReloading, action: session.reload)
                 SmallButton(title: "Scan", systemImage: "dot.radiowaves.up.forward",
@@ -282,6 +284,15 @@ private struct ActionButtons: View {
             }
             FireButton(session: session)
         }
+    }
+}
+
+private func gadgetIcon(_ gadget: Gadget) -> String {
+    switch gadget {
+    case .radio: "antenna.radiowaves.left.and.right"
+    case .demolitionKit: "flame"
+    case .flareGun: "sparkle"
+    case .traumaKit: "cross.case.fill"
     }
 }
 

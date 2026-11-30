@@ -24,7 +24,7 @@ public struct Weapon: Hashable, Sendable {
 
     public static let mosinNagantScoped = Weapon(
         id: "mosin_9130_pu", name: "Mosin-Nagant M91/30 (scoped)", magazineSize: 5, startingReserve: 40,
-        fireInterval: 1.6, damage: 95, maxRange: 300, baseAccuracy: 0.95, reloadTime: 3.5)
+        fireInterval: 1.6, damage: 100, maxRange: 300, baseAccuracy: 0.95, reloadTime: 3.5)
 
     public static let arisakaType38Carbine = Weapon(
         id: "arisaka_type38_carbine", name: "Type 38 Arisaka Carbine", magazineSize: 5, startingReserve: 50,
@@ -56,13 +56,32 @@ public enum Gadget: String, Sendable {
         }
     }
 
+    /// Short button title.
+    public var shortName: String {
+        switch self {
+        case .radio: "Radio"
+        case .demolitionKit: "Charge"
+        case .flareGun: "Flare"
+        case .traumaKit: "Field kit"
+        }
+    }
+
+    public var usageHint: String {
+        switch self {
+        case .radio: "Calls a mortar strike on your target."
+        case .demolitionKit: "Plants a charge a few steps ahead, or throws it at a close target. It blows after four seconds."
+        case .flareGun: "Fires a flare at your target that marks nearby enemies, making them easier to hit."
+        case .traumaKit: "Patches you up, restoring health."
+        }
+    }
+
     /// Seconds before the gadget can be used again.
     public var cooldown: Double {
         switch self {
         case .radio: 30
-        case .demolitionKit: 20
-        case .flareGun: 15
-        case .traumaKit: 8
+        case .demolitionKit: 15
+        case .flareGun: 20
+        case .traumaKit: 20
         }
     }
 }

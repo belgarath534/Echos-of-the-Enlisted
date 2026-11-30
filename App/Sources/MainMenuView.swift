@@ -26,10 +26,12 @@ struct MainMenuView: View {
                         .font(.headline)
                         .foregroundStyle(.secondary)
 
-                    NavigationLink("Play Act I: The Approach") { MissionBriefingView(mission: .actOneArtie) }
-                        .menuButton()
-                    NavigationLink("Play Act II: The Foundry") { MissionBriefingView(mission: .actTwoArtie) }
-                        .menuButton()
+                    ForEach(1...3, id: \.self) { act in
+                        let m = Mission.act(act, as: .artie)
+                        NavigationLink(m.title) { SoldierSelectView(act: act) }
+                            .menuButton()
+                            .accessibilityHint(m.location)
+                    }
                     NavigationLink("Credits") { CreditsView() }
                         .menuButton()
                     Button {
@@ -103,6 +105,42 @@ struct PlayModePicker: View {
         }
         .accessibilityLabel("Screen reader mode")
         .accessibilityHint("Buttons for walking, turning and aiming, and spoken callouts for VoiceOver.")
+    }
+}
+
+/// Pick which of the four soldiers to play an act as.
+struct SoldierSelectView: View {
+    let act: Int
+
+    var body: some View {
+        let base = Mission.act(act, as: .artie)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(base.title)
+                    .font(.largeTitle.bold())
+                    .accessibilityAddTraits(.isHeader)
+                Text(base.location).font(.headline)
+                Text("Choose your soldier.").foregroundStyle(.secondary)
+                ForEach(PlayableCharacter.roster) { c in
+                    NavigationLink {
+                        MissionBriefingView(mission: .act(act, as: c))
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(c.fullTitle).font(.title3.weight(.semibold))
+                            Text("\(c.role), \(c.faction.armyName). \(c.weapon.name) and \(c.gadget.displayName).")
+                                .font(.subheadline)
+                        }
+                        .padding(14)
+                        .frame(maxWidth: 620, alignment: .leading)
+                        .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .padding(32)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(Color.black)
     }
 }
 

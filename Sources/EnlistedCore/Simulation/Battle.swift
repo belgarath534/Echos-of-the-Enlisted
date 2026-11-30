@@ -63,7 +63,29 @@ public struct Battle: Sendable {
     public static let shellDistance: ClosedRange<Double> = 6...24
 
     private var rng: SeededRandom
-    private var strikes: [(target: Vector2, impactTime: Double)] = []
+    /// A mortar shell, artillery shell or demolition charge waiting to go off.
+    private struct Strike: Sendable {
+        var target: Vector2
+        var impactTime: Double
+        var radius: Double
+        var damage: Double
+        /// The player's own mortars and charges never hurt the player.
+        var hurtsPlayer: Bool
+        var isCharge: Bool
+    }
+
+    public static let chargeFuse = 4.0
+    public static let chargeRadius = 8.0
+    public static let chargeDamage = 160.0
+    public static let chargeThrowRange = 15.0
+    public static let flareRange = 60.0
+    public static let flareMarkRadius = 25.0
+    public static let flareMarkTime = 20.0
+    public static let fieldKitHeal = 50.0
+
+    private var strikes: [Strike] = []
+    /// Lukas, Act III: the waves are down and the eastern span needs a charge.
+    public private(set) var awaitingCharge = false
     private var pendingWaves: [Wave]
     private var shelling = false
     private var nextShellTime = 0.0
@@ -143,7 +165,7 @@ public struct Battle: Sendable {
         if !started {
             started = true
             events.append(.objectiveUpdated(mission.objective))
-            speak(playerID, .deploy, force: true, into: &events)
+            speak(playerID, mission.openingLine, force: true, into: &events)
         }
         guard outcome == nil else { return events }
         time += dt
@@ -193,7 +215,9 @@ public struct Battle: Sendable {
         let angle = Double.random(in: 0..<(2 * .pi), using: &rng)
         let distance = Double.random(in: Self.shellDistance, using: &rng)
         let target = player.position + Vector2(sin(angle), cos(angle)) * distance
-        strikes.append((target, time + Self.shellDelay))
+        strikes.append(Strike(target: target, impactTime: time + Self.shellDelay,
+                              radius: Self.mortarRadius, damage: Self.mortarDamage,
+                              hurtsPlayer: true, isCharge: false))
         events.append(.shellIncoming(target: target, secondsUntilImpact: Self.shellDelay))
     }
 
@@ -231,7 +255,8 @@ public struct Battle: Sendable {
             let delta = (fwd * m.y + right * m.x) * (Self.playerSpeed * dt)
             var p = soldiers[playerID].position + delta
             let e = mission.halfExtent
-            let clamped = Vector2(min(max(p.x, -e), e), min(max(p.y, -e), e))
+            let w = min(e, mission.corridorHalfWidth ?? e)
+            let clamped = Vector2(min(max(p.x, -e), e), min(max(p.y, -w), w))
             if clamped != p {
                 p = clamped
                 if time - lastBlockedTime > 1.5 {
@@ -248,8 +273,15 @@ public struct Battle: Sendable {
             fire(from: playerID, at: aimTarget, into: &events)
         }
 
-        if input.useGadget, soldiers[playerID].gadget == .radio,
-           soldiers[playerID].gadgetCooldown <= 0 {
+        if input.useGadget, let gadget = soldiers[playerID].gadget, soldiers[playerID].gadgetCooldown <= 0 {
+            useGadget(gadget, into: &events)
+        }
+    }
+
+    private mutating func useGadget(_ gadget: Gadget, into events: inout [GameEvent]) {
+        let pos = player.position
+        switch gadget {
+        case .radio:
             // Mortar on the aimed enemy, else the nearest enemy in range, else 40 m ahead.
             let target: Vector2
             if let id = aimTarget {
@@ -257,13 +289,51 @@ public struct Battle: Sendable {
             } else if let c = contacts(within: Self.mortarRange).first {
                 target = soldiers[c.soldier].position
             } else {
-                target = player.position + playerForward * 40
+                target = pos + playerForward * 40
             }
-            soldiers[playerID].gadgetCooldown = Gadget.radio.cooldown
-            strikes.append((target, time + Self.mortarDelay))
+            strikes.append(Strike(target: target, impactTime: time + Self.mortarDelay,
+                                  radius: Self.mortarRadius, damage: Self.mortarDamage,
+                                  hurtsPlayer: false, isCharge: false))
             events.append(.mortarIncoming(target: target, secondsUntilImpact: Self.mortarDelay))
-            alertEnemies(near: player.position, radius: Self.gunfireAlertRadius, into: &events)
+            alertEnemies(near: pos, radius: Self.gunfireAlertRadius, into: &events)
+
+        case .demolitionKit:
+            // Thrown at a close target, otherwise planted a few steps ahead.
+            var target = pos + playerForward * 3
+            if let id = aimTarget, soldiers[id].position.distance(to: pos) <= Self.chargeThrowRange {
+                target = soldiers[id].position
+            }
+            strikes.append(Strike(target: target, impactTime: time + Self.chargeFuse,
+                                  radius: Self.chargeRadius, damage: Self.chargeDamage,
+                                  hurtsPlayer: false, isCharge: true))
+            events.append(.chargePlanted(by: playerID, at: target, fuse: Self.chargeFuse))
+
+        case .flareGun:
+            let target: Vector2
+            if let id = aimTarget {
+                target = soldiers[id].position
+            } else {
+                target = pos + playerForward * Self.flareRange
+            }
+            events.append(.flareLaunched(by: playerID, at: target))
+            for i in soldiers.indices
+            where soldiers[i].team == Self.enemyTeam && soldiers[i].isActive
+                && soldiers[i].position.distance(to: target) <= Self.flareMarkRadius {
+                soldiers[i].markedRemaining = Self.flareMarkTime
+                events.append(.enemyMarked(soldiers[i].id, at: soldiers[i].position))
+            }
+
+        case .traumaKit:
+            let missing = player.maxHealth - player.health
+            guard missing > 0.5 else {
+                events.append(.healed(playerID, amount: 0))
+                return   // no cooldown when there was nothing to patch
+            }
+            let amount = min(Self.fieldKitHeal, missing)
+            soldiers[playerID].health += amount
+            events.append(.healed(playerID, amount: amount))
         }
+        soldiers[playerID].gadgetCooldown = gadget.cooldown
     }
 
     private mutating func updateEnemies(dt: Double, into events: inout [GameEvent]) {
@@ -341,7 +411,8 @@ public struct Battle: Sendable {
         let d = shooter.position.distance(to: target.position)
         var chance = shooter.weapon.baseAccuracy * max(0, 1 - d / shooter.weapon.maxRange)
         if shooterID == playerID {
-            chance = min(0.95, chance + 0.2)   // aim assist
+            if target.isMarked { chance += 0.25 }   // lit up by Nadia's flare
+            chance = min(0.95, chance + 0.2)        // aim assist
         } else {
             chance *= 0.55                      // enemies are worse shots than the hero
         }
@@ -388,24 +459,48 @@ public struct Battle: Sendable {
         let due = strikes.filter { $0.impactTime <= time }
         strikes.removeAll { $0.impactTime <= time }
         for strike in due {
-            events.append(.explosion(at: strike.target, radius: Self.mortarRadius))
+            events.append(.explosion(at: strike.target, radius: strike.radius))
             for s in soldiers where s.isActive {
+                if s.id == playerID, !strike.hurtsPlayer { continue }
                 let d = s.position.distance(to: strike.target)
-                guard d < Self.mortarRadius else { continue }
-                let falloff = 1 - d / Self.mortarRadius
-                damage(s.id, by: playerID, amount: Self.mortarDamage * falloff, into: &events)
+                guard d < strike.radius else { continue }
+                let falloff = 1 - d / strike.radius
+                damage(s.id, by: playerID, amount: strike.damage * falloff, into: &events)
+            }
+            if strike.isCharge, awaitingCharge, outcome == nil,
+               case let .plantCharge(point, radius, _) = mission.finale,
+               strike.target.distance(to: point) <= radius {
+                awaitingCharge = false
+                events.append(.structureDestroyed(name: "the eastern span", at: point))
+                win(into: &events)
             }
         }
     }
 
     private mutating func checkOutcome(into events: inout [GameEvent]) {
+        guard outcome == nil else { return }
         if !player.isActive {
             outcome = .defeat
-            events.append(.missionFailed("You are down. The perimeter is lost."))
+            events.append(.missionFailed("You are down. The position is lost."))
         } else if enemiesRemaining == 0, pendingWaves.isEmpty {
-            outcome = .victory
-            events.append(.missionComplete(mission.completionText))
+            switch mission.finale {
+            case .none:
+                win(into: &events)
+            case let .collapse(point):
+                events.append(.structureDestroyed(name: "the eastern span", at: point))
+                win(into: &events)
+            case let .plantCharge(_, _, objective):
+                if !awaitingCharge {
+                    awaitingCharge = true
+                    events.append(.objectiveUpdated(objective))
+                }
+            }
         }
+    }
+
+    private mutating func win(into events: inout [GameEvent]) {
+        outcome = .victory
+        events.append(.missionComplete(mission.completionText))
     }
 
     private mutating func speak(_ id: SoldierID, _ trigger: VoiceLineTrigger, force: Bool = false,
