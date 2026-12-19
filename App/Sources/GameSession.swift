@@ -32,6 +32,9 @@ final class GameSession {
     private(set) var damageFlash = 0.0
     /// Screen-reader controls: true while auto-walking toward the objective.
     private(set) var autoWalking = false
+    /// Shoots by itself whenever you are lined up on an enemy, and reloads
+    /// when the magazine runs dry. On by default in screen reader mode.
+    private(set) var autoFire = GameSession.savedAutoFire
     private(set) var radarDots: [RadarDot] = []
     /// 0 = normal view, 1 = 2x zoom, 2 = 4x zoom.
     private(set) var zoomLevel = 0
@@ -151,6 +154,24 @@ final class GameSession {
     // MARK: Player actions (touch, VoiceOver, controller)
 
     func fireBurst() { burstRemaining = 0.6 }
+
+    private static var savedAutoFire: Bool {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: "autoFire") != nil { return defaults.bool(forKey: "autoFire") }
+        return defaults.string(forKey: "playMode") == "screenReader"
+            || (defaults.string(forKey: "playMode") == nil && UIAccessibility.isVoiceOverRunning)
+    }
+
+    func toggleAutoFire() {
+        autoFire.toggle()
+        UserDefaults.standard.set(autoFire, forKey: "autoFire")
+        UISounds.play("menu_toggle_001")
+        let text = autoFire
+            ? "Auto fire on. You shoot whenever you are facing an enemy."
+            : "Auto fire off. Use the Fire button to shoot."
+        showToast(autoFire ? "Auto fire on" : "Auto fire off")
+        announce(text, queue: false)
+    }
     func reload() { reloadRequested = true }
     func useGadget() { gadgetRequested = true }
 
@@ -316,7 +337,11 @@ final class GameSession {
             input.move = move
             applyScriptedWalk(into: &input, dt: dt)
             input.turn += pendingTurn
-            input.fire = input.fire || fireHeld || burstRemaining > 0
+            let autoTarget = autoFire && battle.aimTarget != nil
+            input.fire = input.fire || fireHeld || burstRemaining > 0 || autoTarget
+            if autoFire, battle.player.roundsInMagazine == 0, !battle.player.isReloading {
+                input.reload = true
+            }
             input.reload = input.reload || reloadRequested
             input.useGadget = input.useGadget || gadgetRequested
             burstRemaining = max(0, burstRemaining - dt)

@@ -133,6 +133,9 @@ private struct ScreenReaderControls: View {
                 ReaderButton("Turn left", hint: "Turns 45 degrees.") { session.snapTurn(degrees: -45) }
                 ReaderButton("Turn right", hint: "Turns 45 degrees.") { session.snapTurn(degrees: 45) }
                 ReaderButton("Step back", hint: "One step of three meters backward.", action: session.stepBack)
+                ReaderButton("Auto fire", value: session.autoFire ? "On" : "Off",
+                             hint: "When on, you shoot by yourself whenever you are facing an enemy, and reload when empty.",
+                             action: session.toggleAutoFire)
             }
             .padding(.horizontal, 20)
             .padding(.bottom, 12)
@@ -458,6 +461,9 @@ private struct PauseOverlay: View {
                 OverlayButton(title: "Resume") { session.isPaused = false }
                 OverlayButton(title: "Restart mission") { session.restart() }
                 OverlayButton(title: "Quit to main menu", action: onExit)
+                Toggle("Auto fire", isOn: Binding(get: { session.autoFire }, set: { _ in session.toggleAutoFire() }))
+                    .frame(width: 280)
+                    .accessibilityHint("Shoots by itself whenever you are facing an enemy, and reloads when empty.")
                 Toggle("Screen reader mode", isOn: Binding(
                     get: { playMode == "screenReader" },
                     set: { playMode = $0 ? "screenReader" : "visual" }))
