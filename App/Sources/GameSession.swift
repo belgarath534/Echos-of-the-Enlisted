@@ -72,6 +72,8 @@ final class GameSession {
     @ObservationIgnored private var marksThisFrame = 0
     @ObservationIgnored private var pad = PadState()
     @ObservationIgnored private var stepRemaining = 0.0
+    /// Gesture controls: keep walking forward until told to stop.
+    @ObservationIgnored private var freeWalking = false
     @ObservationIgnored private var stepDirection = 1.0
     @ObservationIgnored private var lastWalkCallout = 0
 
@@ -107,7 +109,10 @@ final class GameSession {
         link.add(to: .main, forMode: .common)
         displayLink = link
         lastTimestamp = 0
-        if UIAccessibility.isVoiceOverRunning, UserDefaults.standard.string(forKey: "playMode") != "visual" {
+        let mode = UserDefaults.standard.string(forKey: "playMode") ?? ""
+        if UIAccessibility.isVoiceOverRunning, mode == "screenReaderGestures" {
+            announce("Gesture controls. If gestures do not work, turn the rotor to Direct Touch. " + Self.gestureHelp)
+        } else if UIAccessibility.isVoiceOverRunning, mode != "visual" {
             announce("Screen reader controls are on. Walk to objective walks toward \(mission.objectiveName) and stops when enemies spot you. Walk forward takes one three meter step. Face nearest enemy turns you toward the closest enemy, then Fire.")
         }
     }
@@ -158,7 +163,7 @@ final class GameSession {
     private static var savedAutoFire: Bool {
         let defaults = UserDefaults.standard
         if defaults.object(forKey: "autoFire") != nil { return defaults.bool(forKey: "autoFire") }
-        return defaults.string(forKey: "playMode") == "screenReader"
+        return (defaults.string(forKey: "playMode") ?? "").hasPrefix("screenReader")
             || (defaults.string(forKey: "playMode") == nil && UIAccessibility.isVoiceOverRunning)
     }
 
@@ -211,9 +216,38 @@ final class GameSession {
         showToast(zoomLevel == 0 ? "Zoom off" : "Zoom \(zoomLevel * 2)x")
     }
 
+    static let gestureHelp = "Gestures: swipe up with one finger to start walking, swipe down to stop, or step back if you are already stopped. Swipe left or right to turn. Tap to fire. Two-finger double tap to scan for enemies. Two-finger swipe down to face the nearest enemy. Two-finger swipe up to walk to the objective. Two-finger swipe left to use your gadget, two-finger swipe right to reload. Touch and hold for one second to pause."
+
+    // MARK: Gesture controls
+
+    func startWalking() {
+        guard outcome == nil, !isPaused else { return }
+        autoWalking = false
+        stepRemaining = 0
+        if !freeWalking { announce("Walking.", queue: false) }
+        freeWalking = true
+    }
+
+    func stopOrStepBack() {
+        guard outcome == nil, !isPaused else { return }
+        if autoWalking || freeWalking || stepRemaining > 0 {
+            cancelWalking(say: "Stopped.")
+        } else {
+            stepBack()
+        }
+    }
+
+    func pause() {
+        guard outcome == nil else { return }
+        cancelWalking(say: nil)
+        isPaused = true
+        announce("Paused.", queue: false)
+    }
+
     func stepForward() {
         guard outcome == nil, !isPaused else { return }
         autoWalking = false
+        freeWalking = false
         stepDirection = 1
         stepRemaining += 3
     }
@@ -221,6 +255,7 @@ final class GameSession {
     func stepBack() {
         guard outcome == nil, !isPaused else { return }
         autoWalking = false
+        freeWalking = false
         stepDirection = -1
         stepRemaining += 3
     }
@@ -238,6 +273,7 @@ final class GameSession {
             return
         }
         stepRemaining = 0
+        freeWalking = false
         turn(toward: farm)
         autoWalking = true
         lastWalkCallout = Int(d / 10)
@@ -273,14 +309,16 @@ final class GameSession {
     }
 
     private func cancelWalking(say text: String?) {
-        let wasWalking = autoWalking || stepRemaining > 0
+        let wasWalking = autoWalking || stepRemaining > 0 || freeWalking
         autoWalking = false
+        freeWalking = false
         stepRemaining = 0
         if wasWalking, let text { announce(text, queue: false) }
     }
 
     /// Drives the soldier forward or back for step and auto-walk requests.
     private func applyScriptedWalk(into input: inout PlayerInput, dt: Double) {
+        if freeWalking { input.move = Vector2(0, 1) }
         if stepRemaining > 0 {
             input.move = Vector2(0, stepDirection)
             stepRemaining = max(0, stepRemaining - Battle.playerSpeed * dt)

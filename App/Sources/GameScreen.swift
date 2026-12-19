@@ -39,7 +39,8 @@ private struct MissionView: View {
 
     /// The player's choice ("visual" or "screenReader"); until they have
     /// chosen, follow whether VoiceOver is running.
-    private var screenReaderControls: Bool { playMode.isEmpty ? voiceOverOn : playMode == "screenReader" }
+    private var screenReaderControls: Bool { playMode.isEmpty ? voiceOverOn : playMode.hasPrefix("screenReader") }
+    private var gestureControls: Bool { playMode == "screenReaderGestures" }
 
     var body: some View {
         ZStack {
@@ -64,12 +65,17 @@ private struct MissionView: View {
                     .accessibilityHidden(true)
             }
 
-            if screenReaderControls {
+            if gestureControls {
+                GesturePad(session: session)
+                    .ignoresSafeArea()
+            } else if screenReaderControls {
                 ScreenReaderControls(session: session)
             } else {
                 ControlsLayer(session: session)
             }
             HUDLayer(session: session)
+                .allowsHitTesting(!gestureControls)
+                .accessibilityHidden(gestureControls)
 
             RadarView(dots: session.radarDots)
                 .frame(width: 110, height: 110)
@@ -99,6 +105,88 @@ private struct BattlefieldView: UIViewRepresentable {
     let arView: ARView
     func makeUIView(context: Context) -> ARView { arView }
     func updateUIView(_ uiView: ARView, context: Context) {}
+}
+
+// MARK: Gesture controls
+
+/// One full-screen VoiceOver direct-touch area: swipes and taps anywhere.
+private struct GesturePad: UIViewRepresentable {
+    let session: GameSession
+
+    func makeCoordinator() -> Coordinator { Coordinator(session: session) }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        view.isMultipleTouchEnabled = true
+        view.isAccessibilityElement = true
+        view.accessibilityLabel = "Gesture area"
+        view.accessibilityHint = GameSession.gestureHelp
+        view.accessibilityTraits = [.allowsDirectInteraction]
+        if #available(iOS 17.0, *) {
+            view.accessibilityDirectTouchOptions = [.silentOnTouch]
+        }
+        let c = context.coordinator
+
+        func swipe(_ direction: UISwipeGestureRecognizer.Direction, fingers: Int, _ action: Selector) {
+            let g = UISwipeGestureRecognizer(target: c, action: action)
+            g.direction = direction
+            g.numberOfTouchesRequired = fingers
+            view.addGestureRecognizer(g)
+        }
+        swipe(.up, fingers: 1, #selector(Coordinator.walk))
+        swipe(.down, fingers: 1, #selector(Coordinator.stop))
+        swipe(.left, fingers: 1, #selector(Coordinator.turnLeft))
+        swipe(.right, fingers: 1, #selector(Coordinator.turnRight))
+        swipe(.down, fingers: 2, #selector(Coordinator.faceEnemy))
+        swipe(.up, fingers: 2, #selector(Coordinator.walkToObjective))
+        swipe(.left, fingers: 2, #selector(Coordinator.gadget))
+        swipe(.right, fingers: 2, #selector(Coordinator.reload))
+
+        let hold = UILongPressGestureRecognizer(target: c, action: #selector(Coordinator.hold(_:)))
+        hold.minimumPressDuration = 1.0
+        view.addGestureRecognizer(hold)
+
+        let tap = UITapGestureRecognizer(target: c, action: #selector(Coordinator.fire))
+        tap.numberOfTouchesRequired = 1
+        tap.require(toFail: hold)
+        view.addGestureRecognizer(tap)
+
+        let scan = UITapGestureRecognizer(target: c, action: #selector(Coordinator.scan))
+        scan.numberOfTouchesRequired = 2
+        scan.numberOfTapsRequired = 2
+        view.addGestureRecognizer(scan)
+
+        // Put VoiceOver focus on the gesture area as soon as the mission starts.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            UIAccessibility.post(notification: .screenChanged, argument: view)
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.session = session
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var session: GameSession
+        init(session: GameSession) { self.session = session }
+
+        @objc func walk() { session.startWalking() }
+        @objc func stop() { session.stopOrStepBack() }
+        @objc func turnLeft() { session.snapTurn(degrees: -45) }
+        @objc func turnRight() { session.snapTurn(degrees: 45) }
+        @objc func faceEnemy() { session.faceNearestEnemy() }
+        @objc func walkToObjective() { session.toggleAutoWalk() }
+        @objc func gadget() { session.useGadget() }
+        @objc func reload() { session.reload() }
+        @objc func fire() { session.fireBurst() }
+        @objc func scan() { session.scan() }
+        @objc func hold(_ g: UILongPressGestureRecognizer) {
+            if g.state == .began { session.pause() }
+        }
+    }
 }
 
 // MARK: Screen-reader controls
@@ -465,10 +553,22 @@ private struct PauseOverlay: View {
                     .frame(width: 280)
                     .accessibilityHint("Shoots by itself whenever you are facing an enemy, and reloads when empty.")
                 Toggle("Screen reader mode", isOn: Binding(
-                    get: { playMode == "screenReader" },
-                    set: { playMode = $0 ? "screenReader" : "visual" }))
+                    get: { playMode.hasPrefix("screenReader") },
+                    set: { playMode = $0 ? "screenReaderGestures" : "visual" }))
                     .frame(width: 280)
-                    .accessibilityHint("Buttons for walking, turning and aiming, with spoken callouts. Off is visual mode with touch controls, radar and zoom.")
+                    .accessibilityHint("Spoken callouts with gesture or button controls. Off is visual mode with touch controls, radar and zoom.")
+                if playMode.hasPrefix("screenReader") {
+                    Toggle("Gesture controls", isOn: Binding(
+                        get: { playMode == "screenReaderGestures" },
+                        set: { playMode = $0 ? "screenReaderGestures" : "screenReader" }))
+                        .frame(width: 280)
+                        .accessibilityHint("On: swipe and tap anywhere on the screen. Off: a grid of buttons.")
+                    Text(GameSession.gestureHelp)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 560)
+                }
                 Text("Visual mode: left side walks, right side turns, buttons on the right. The radar at top left shows enemies as red dots and the objective as a house; Zoom magnifies the view. Screen reader mode uses buttons for everything, and a two-finger double tap scans. Game controllers work too.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)

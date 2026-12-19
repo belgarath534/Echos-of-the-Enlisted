@@ -37,7 +37,7 @@ struct MainMenuView: View {
                     Button {
                         askMode = true
                     } label: {
-                        Text("Play mode: \(playMode == "screenReader" ? "Screen reader" : playMode == "visual" ? "Visual" : "Not set")")
+                        Text("Play mode: \(playMode == "screenReaderGestures" ? "Screen reader, gestures" : playMode == "screenReader" ? "Screen reader, buttons" : playMode == "visual" ? "Visual" : "Not set")")
                             .menuButtonLabel()
                     }
                     .accessibilityHint("Choose between visual mode and screen reader mode.")
@@ -75,7 +75,11 @@ struct PlayModePicker: View {
             Text("You can change this later from the main menu.")
                 .foregroundStyle(.secondary)
 
-            if screenReaderFirst { screenReaderButton; visualButton } else { visualButton; screenReaderButton }
+            if screenReaderFirst {
+                gesturesButton; screenReaderButton; visualButton
+            } else {
+                visualButton; gesturesButton; screenReaderButton
+            }
         }
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -95,16 +99,28 @@ struct PlayModePicker: View {
         .accessibilityHint("Touch controls, a radar showing enemies, and a zoom button.")
     }
 
-    private var screenReaderButton: some View {
-        Button { onChoose("screenReader") } label: {
+    private var gesturesButton: some View {
+        Button { onChoose("screenReaderGestures") } label: {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Screen reader mode").font(.title2.weight(.semibold))
-                Text("Buttons for walking, turning and aiming, and spoken callouts for VoiceOver.").font(.subheadline)
+                Text("Screen reader mode, gestures").font(.title2.weight(.semibold))
+                Text("Swipe up to walk, swipe left or right to turn, tap to fire, two-finger double tap to scan. Uses VoiceOver direct touch.").font(.subheadline)
             }
             .modeCard()
         }
-        .accessibilityLabel("Screen reader mode")
-        .accessibilityHint("Buttons for walking, turning and aiming, and spoken callouts for VoiceOver.")
+        .accessibilityLabel("Screen reader mode, gestures")
+        .accessibilityHint("Swipe up to walk, swipe left or right to turn, tap to fire, two-finger double tap to scan. Uses VoiceOver direct touch.")
+    }
+
+    private var screenReaderButton: some View {
+        Button { onChoose("screenReader") } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Screen reader mode, buttons").font(.title2.weight(.semibold))
+                Text("A grid of buttons for walking, turning and aiming, and spoken callouts for VoiceOver.").font(.subheadline)
+            }
+            .modeCard()
+        }
+        .accessibilityLabel("Screen reader mode, buttons")
+        .accessibilityHint("A grid of buttons for walking, turning and aiming, and spoken callouts for VoiceOver.")
     }
 }
 
